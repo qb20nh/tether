@@ -316,3 +316,48 @@ test('missing daily at boot retries on connectivity recovery without duplicate r
   await new Promise((resolve) => setTimeout(resolve, 0));
   assert.equal(reloads, 1);
 });
+
+test('relative daily endpoints never derive their destination from the address bar', async () => {
+  const requests = [];
+  const service = createDailyPayloadService({
+    dailyPayloadUrl: './daily/today.json',
+    now: () => dayStart('2026-03-07') + 1000,
+    windowObj: { get location() { throw new Error('Address bar must not be read'); } },
+    fetchImpl: async (url, options) => {
+      requests.push({ url, options });
+      return createResponse({ json: exactPayload('2026-03-07') });
+    },
+  });
+  assert.equal((await service.resolveDailyBootPayload()).dailyId, '2026-03-07');
+  assert.equal(requests[0].url, './daily/today.json?_daily=2026-03-07');
+  assert.equal(requests[0].options.credentials, 'omit');
+  assert.equal(requests[0].options.redirect, 'error');
+});
+
+test('daily endpoint configuration rejects unsupported transports and ambiguous URLs', () => {
+  for (const dailyPayloadUrl of ['file:///daily/today.json', 'http://example.com/daily/today.json',
+    '//example.com/daily/today.json', 'https://example.com/daily/today.json#fragment']) {
+    assert.throws(() => createDailyPayloadService({ dailyPayloadUrl }));
+  }
+  assert.throws(() => createDailyPayloadService({
+    dailyPayloadUrl: DAILY_URL,
+    dailyPayloadBaseUrl: 'https://example.com/daily/?query=1',
+  }));
+});
+
+test('configured HTTPS endpoint preserves query parameters without using a window URL', async () => {
+  let request;
+  const service = createDailyPayloadService({
+    dailyPayloadUrl: 'https://example.com/daily/today.json?channel=prod',
+    now: () => dayStart('2026-03-07') + 1000,
+    fetchImpl: async (url, options) => {
+      request = { url, options };
+      return createResponse({ json: exactPayload('2026-03-07') });
+    },
+  });
+  assert.equal((await service.resolveDailyBootPayload()).dailyId, '2026-03-07');
+  const url = new URL(request.url);
+  assert.equal(url.searchParams.get('channel'), 'prod');
+  assert.equal(url.searchParams.get('_daily'), '2026-03-07');
+  assert.equal(request.options.redirect, 'error');
+});

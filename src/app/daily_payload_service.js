@@ -4,6 +4,37 @@ import { createDailyPayloadCache } from './daily_payload_cache.js';
 
 
 
+// Only explicitly supplied build-time endpoints and same-origin relative
+// paths are supported. Never derive a request destination from window.location.
+const RELATIVE_ORIGIN = 'https://tether.invalid';
+const normalizeEndpoint = (value, directory = false) => {
+  if (typeof value !== 'string' || !value || value.includes('\\')) {
+    throw new Error('Invalid daily endpoint');
+  }
+  const relative = value.startsWith('./') || (value.startsWith('/') && !value.startsWith('//'));
+  const url = relative ? new URL(value, RELATIVE_ORIGIN) : new URL(value);
+  const localHttp = url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+  if (url.username || url.password || url.hash
+    || (relative ? url.origin !== RELATIVE_ORIGIN : url.protocol !== 'https:' && !localHttp)) {
+    throw new Error('Invalid daily endpoint');
+  }
+  if (directory) {
+    if (url.search || !url.pathname.endsWith('/')) throw new Error('Invalid daily directory');
+  }
+  return relative ? (value.startsWith('./') ? '.' : '') + url.pathname + url.search : url.toString();
+};
+
+const appendDailyQuery = (endpoint, nowMs, bypassCache, includeDate = true) => {
+  const separator = endpoint.indexOf('?');
+  const path = separator < 0 ? endpoint : endpoint.slice(0, separator);
+  const query = separator < 0 ? '' : endpoint.slice(separator + 1);
+  const params = new URLSearchParams(query);
+  if (includeDate) params.set('_daily', utcDateIdFromMs(nowMs));
+  if (bypassCache) params.set('_dailycb', String(nowMs));
+  const suffix = params.toString();
+  return suffix ? `${path}?${suffix}` : path;
+};
+
 export function createDailyPayloadService(options = {}) {
   const {
     dailyPayloadUrl,
@@ -23,28 +54,19 @@ export function createDailyPayloadService(options = {}) {
     },
   } = options;
 
-  if (typeof dailyPayloadUrl !== 'string' || dailyPayloadUrl.length === 0) {
-    throw new Error('createDailyPayloadService requires dailyPayloadUrl');
-  }
+  const legacyEndpoint = normalizeEndpoint(dailyPayloadUrl);
+  const datedEndpoint = dailyPayloadBaseUrl ? normalizeEndpoint(dailyPayloadBaseUrl, true) : null;
 
-  const resolveDailyPayloadRequestUrl = ({ bypassCache = false } = {}) => {
-    const url = new URL(dailyPayloadUrl);
-    url.searchParams.set('_daily', utcDateIdFromMs(now()));
-    if (bypassCache) {
-      url.searchParams.set('_dailycb', String(now()));
-    }
-    return url.toString();
-  };
+  const resolveDailyPayloadRequestUrl = ({ bypassCache = false } = {}) =>
+    appendDailyQuery(legacyEndpoint, now(), bypassCache);
 
   const fetchLegacyDailyPayload = async ({ bypassCache = false } = {}) => {
     if (typeof fetchImpl !== 'function') return null;
 
     try {
       const url = resolveDailyPayloadRequestUrl({ bypassCache });
-      const sameOrigin = windowObj?.location?.origin === new URL(url).origin;
       const response = await fetchImpl(url, {
-        cache: 'no-store',
-        ...(sameOrigin ? { headers: { 'x-bypass-cache': 'true' } } : {}),
+        cache: 'no-store', credentials: 'omit', redirect: 'error',
       });
 
       if (!response.ok) return null;
@@ -55,7 +77,7 @@ export function createDailyPayloadService(options = {}) {
     }
   };
 
-  const cacheKey = (id) => `${dailyPayloadBaseUrl}|${id}`;
+  const cacheKey = (id) => `${datedEndpoint}|${id}`;
   const currentPayload = (raw, id) => {
     const payload = normalizeDailyPayload(raw);
     const start = parseUtcDateIdStartMs(id);
@@ -75,7 +97,7 @@ export function createDailyPayloadService(options = {}) {
     try {
       // GitHub Raw rejects the existing custom-header CORS preflight.
       const response = await fetchImpl(url, {
-        cache: 'no-store', credentials: 'omit', signal: controller.signal,
+        cache: 'no-store', credentials: 'omit', redirect: 'error', signal: controller.signal,
       });
       return response.ok ? currentPayload(await response.json(), id) : null;
     } catch {
@@ -91,17 +113,14 @@ export function createDailyPayloadService(options = {}) {
       const cached = currentPayload(await dailyCache.get(cacheKey(id)), id);
       if (utcDateIdFromMs(now()) !== id) continue;
       if (cached && !bypassCache) return cached;
-      const url = new URL(`${id}.json`, dailyPayloadBaseUrl);
-      if (bypassCache) url.searchParams.set('_dailycb', String(now()));
-      let payload = await fetchValidated(url.toString(), id);
+      const url = appendDailyQuery(`${datedEndpoint}${id}.json`, now(), bypassCache, false);
+      let payload = await fetchValidated(url, id);
       // Legacy endpoint is a migration fallback, not an authority for dates.
       // The raw today.json fallback also serves clients before the first
       // dated publication without requiring a Pages deployment.
       if (!payload) {
-        const fallback = new URL('today.json', dailyPayloadBaseUrl);
-        fallback.searchParams.set('_daily', id);
-        if (bypassCache) fallback.searchParams.set('_dailycb', String(now()));
-        payload = await fetchValidated(fallback.toString(), id);
+        const fallback = appendDailyQuery(`${datedEndpoint}today.json`, now(), bypassCache);
+        payload = await fetchValidated(fallback, id);
       }
       if (!payload) payload = await fetchValidated(resolveDailyPayloadRequestUrl({ bypassCache }), id);
       if (utcDateIdFromMs(now()) !== id) continue;
@@ -114,7 +133,7 @@ export function createDailyPayloadService(options = {}) {
     return null;
   };
 
-  const fetchDailyPayload = (options = {}) => dailyPayloadBaseUrl
+  const fetchDailyPayload = (options = {}) => datedEndpoint
     ? fetchIndependentDaily(options)
     : fetchLegacyDailyPayload(options);
 

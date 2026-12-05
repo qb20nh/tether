@@ -113,10 +113,9 @@ const resolveDailyPayloadUrl = () => {
   const configured = typeof import.meta.env.VITE_DAILY_URL === 'string'
     ? import.meta.env.VITE_DAILY_URL.trim()
     : '';
-  if (configured) {
-    return new URL(configured, window.location.href).toString();
-  }
-  return new URL(DAILY_PAYLOAD_FILE, resolveBaseUrl()).toString();
+  // Build configuration, never the address bar, chooses the daily endpoint.
+  // A relative path is resolved by fetch against this application's origin.
+  return configured || `./${DAILY_PAYLOAD_FILE}`;
 };
 
 const resolveVersionUrl = () => new URL(VERSION_FILE, resolveBaseUrl()).toString();
@@ -124,7 +123,7 @@ const resolveVersionUrl = () => new URL(VERSION_FILE, resolveBaseUrl()).toString
 const DAILY_PAYLOAD_URL = resolveDailyPayloadUrl();
 const DAILY_PAYLOAD_BASE_URL = (() => {
   const configured = import.meta.env.VITE_DAILY_BASE_URL?.trim();
-  if (configured) return new URL(configured.endsWith('/') ? configured : configured + '/', window.location.href).toString();
+  if (configured) return configured.endsWith('/') ? configured : configured + '/';
   // Respect an explicit legacy override and keep local development self-contained.
   if (import.meta.env.DEV || import.meta.env.VITE_DAILY_URL?.trim()) return null;
   return 'https://raw.githubusercontent.com/qb20nh/tether/main/public/daily/';
