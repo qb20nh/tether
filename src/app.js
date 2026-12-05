@@ -122,6 +122,13 @@ const resolveDailyPayloadUrl = () => {
 const resolveVersionUrl = () => new URL(VERSION_FILE, resolveBaseUrl()).toString();
 
 const DAILY_PAYLOAD_URL = resolveDailyPayloadUrl();
+const DAILY_PAYLOAD_BASE_URL = (() => {
+  const configured = import.meta.env.VITE_DAILY_BASE_URL?.trim();
+  if (configured) return new URL(configured.endsWith('/') ? configured : configured + '/', window.location.href).toString();
+  // Respect an explicit legacy override and keep local development self-contained.
+  if (import.meta.env.DEV || import.meta.env.VITE_DAILY_URL?.trim()) return null;
+  return 'https://raw.githubusercontent.com/qb20nh/tether/main/public/daily/';
+})();
 const VERSION_URL = resolveVersionUrl();
 
 const latestDailyState = {
@@ -531,6 +538,7 @@ const bindServiceWorkerHistoryMessages = () => {
 
 const dailyPayloadService = createDailyPayloadService({
   dailyPayloadUrl: DAILY_PAYLOAD_URL,
+  dailyPayloadBaseUrl: DAILY_PAYLOAD_BASE_URL,
   dailyHardInvalidateGraceMs: DAILY_HARD_INVALIDATE_GRACE_MS,
 });
 

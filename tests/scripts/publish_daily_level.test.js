@@ -279,3 +279,46 @@ test('publish_daily_level evicts the oldest entry even when history is unsorted 
     ['2026-01-02', '2026-01-03'],
   );
 });
+
+test('dated payload survives later publication and old replay cannot roll back today', () => {
+  const fx = createFixture();
+  const publish = (day) => publishDailyLevel({
+    ...fx, nowMs: Date.UTC(2026, 0, day, 0, 0, 1), dailySecret: 'test-secret',
+  });
+  publish(1);
+  const day1 = path.join(path.dirname(fx.todayFile), '2026-01-01.json');
+  const first = fs.readFileSync(day1, 'utf8');
+  publish(2);
+  const newer = fs.readFileSync(fx.todayFile, 'utf8');
+  assert.equal(fs.readFileSync(day1, 'utf8'), first);
+  const preserved = publish(1);
+  assert.equal(preserved.preservedExistingDaily, true);
+  assert.equal(fs.readFileSync(fx.todayFile, 'utf8'), newer);
+  assert.equal(fs.readFileSync(day1, 'utf8'), first);
+});
+
+test('migration backfills an existing legacy today payload without regeneration', () => {
+  const fx = createFixture();
+  const opts = { ...fx, nowMs: Date.UTC(2026, 0, 1, 0, 0, 1), dailySecret: 'test-secret' };
+  publishDailyLevel(opts);
+  const dated = path.join(path.dirname(fx.todayFile), '2026-01-01.json');
+  const legacy = fs.readFileSync(fx.todayFile, 'utf8');
+  fs.unlinkSync(dated);
+  fs.writeFileSync(fx.overridesFile, Buffer.from('corrupt'));
+  const preserved = publishDailyLevel(opts);
+  assert.equal(preserved.preservedExistingDaily, true);
+  assert.equal(fs.readFileSync(dated, 'utf8'), legacy);
+});
+
+test('immutable dated payload conflict fails without overwriting existing files', () => {
+  const fx = createFixture();
+  const opts = { ...fx, nowMs: Date.UTC(2026, 0, 1, 0, 0, 1), dailySecret: 'test-secret' };
+  publishDailyLevel(opts);
+  const dated = path.join(path.dirname(fx.todayFile), '2026-01-01.json');
+  const corrupted = JSON.parse(fs.readFileSync(dated, 'utf8'));
+  corrupted.canonicalKey = 'different';
+  writeJson(dated, corrupted);
+  const before = fs.readFileSync(dated, 'utf8');
+  assert.throws(() => publishDailyLevel(opts), /History conflict/);
+  assert.equal(fs.readFileSync(dated, 'utf8'), before);
+});

@@ -1,0 +1,51 @@
+# Independent daily publishing
+
+A daily puzzle is now published as `public/daily/YYYY-MM-DD.json` alongside
+the existing `today.json` and bounded history ledger, in one Git commit.
+Once a date exists it is never regenerated or replaced. The scheduled
+publisher fetches the current main branch before each attempt, uses a
+non-force push, and verifies the public Raw response after publication.
+A second scheduled run recovers from delayed/missed midnight publication.
+
+Production clients request their exact UTC date from the public GitHub Raw
+endpoint (override the directory with `VITE_DAILY_BASE_URL`). They also support
+the Raw `today.json` and existing Pages path as date-validated migration
+fallbacks. Explicit `VITE_DAILY_URL` and local development retain the legacy
+endpoint. No custom request header is sent to a cross-origin endpoint.
+An IndexedDB transaction keeps the first accepted puzzle per date across
+tabs; a cached same-day puzzle works offline. A missing date is unavailable,
+not a rollover to yesterday, and retries on connectivity/visibility changes.
+
+## Migration
+
+1. Deploy the new client once. The existing daily Pages workflow remains
+   enabled by default for pinned older clients, but new clients do not
+   depend on it. A recovery run skips that compatibility deployment if Pages
+   already serves the same payload.
+2. Verify the new production application and native clients on their target
+   platforms (including UTC midnight, offline and updates).
+3. Once the legacy client compatibility window is over, set the repository
+   Actions variable `TETHER_LEGACY_DAILY_PAGES_DEPLOY=false`. Then a daily-only
+   commit no longer triggers an application rebuild. Code changes and manual
+   deployments still trigger Pages.
+4. Keep `today.json` through the migration; do not edit dated JSON files.
+
+GitHub Raw is a public CDN, not a guaranteed data service. Its observed
+cache-control is 300 seconds. A delayed publisher or unavailable Raw endpoint
+can still prevent first-time downloads, but cannot cause new clients to
+accept an incorrect date. If stronger availability is required, use a
+dedicated static data origin with immutable dated files and the same schema.
+
+## Validation
+
+`pnpm test` covers publishing, client rollover, and conflict handling.
+To test the production-browser path build and serve the dist directory,
+then run:
+
+```sh
+E2E_BASE_URL=http://127.0.0.1:5174/ node --test tests/e2e/independent_daily_publish.e2e.test.js
+```
+
+The E2E test injects controlled Raw/Pages responses and verifies real
+IndexedDB behavior across reloads and simultaneous tabs. Set
+`E2E_CHROMIUM_EXECUTABLE` if using an existing Chromium executable.

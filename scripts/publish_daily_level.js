@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import path from 'node:path';
+import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import {
   DAILY_OVERRIDES_REPO_FILE,
@@ -125,23 +126,41 @@ const pruneHistoryForAppend = (entries = [], {
   return out;
 };
 
-const readPreservedExistingDailySummary = ({
-  todayEntry,
-  todayFile,
-  dailyId,
-  historyLength,
-}) => {
-  if (!todayEntry) return null;
+const datedPayloadFile = (todayFile, dailyId) =>
+  path.join(path.dirname(todayFile), `${dailyId}.json`);
 
-  const existingTodayPayload = normalizeDailyPayloadHeader(readJsonFile(todayFile, null));
-  const payloadMatchesHistory = Boolean(
-    existingTodayPayload?.dailyId === dailyId
-    && existingTodayPayload.dailySlot === todayEntry.dailySlot
-    && existingTodayPayload.canonicalKey === todayEntry.canonicalKey
-  );
-  if (!payloadMatchesHistory) {
+const samePayload = (left, right) =>
+  JSON.stringify(normalizeDailyPayload(left)) === JSON.stringify(normalizeDailyPayload(right));
+
+const matchesHistory = (payload, entry) => Boolean(
+  payload && entry
+  && payload.dailyId === entry.dailyId
+  && payload.dailySlot === entry.dailySlot
+  && payload.canonicalKey === entry.canonicalKey
+  && payload.poolVersion === entry.poolVersion
+);
+
+const readPreservedExistingDailySummary = ({
+  todayEntry, todayFile, dailyId, historyLength,
+}) => {
+  const datedFile = datedPayloadFile(todayFile, dailyId);
+  const datedExists = fs.existsSync(datedFile);
+  const datedRaw = readJsonFile(datedFile, null);
+  const legacyRaw = readJsonFile(todayFile, null);
+  const dated = normalizeDailyPayload(datedRaw);
+  const legacy = normalizeDailyPayload(legacyRaw);
+  if (!datedExists && !todayEntry) return null;
+
+  // Existing immutable dated data must match the ledger. A retry may
+  // backfill legacy today.json, but must never overwrite a newer date.
+  const preserved = dated ?? (legacy?.dailyId === dailyId ? legacy : null);
+  if (!matchesHistory(preserved, todayEntry)
+    || (datedExists && !dated)
+    || (legacy?.dailyId === dailyId && !samePayload(preserved, legacy))) {
     throw new Error(`History conflict for ${dailyId}: existing daily payload does not match history entry`);
   }
+  if (!datedExists) writeJsonFile(datedFile, preserved);
+  if (!legacy || legacy.dailyId < dailyId) writeJsonFile(todayFile, preserved);
 
   return {
     ok: true,
@@ -152,6 +171,7 @@ const readPreservedExistingDailySummary = ({
     ordinal: null,
     wroteTodayFile: null,
     wroteHistoryFile: null,
+    wroteDatedFile: datedExists ? null : datedFile,
     historyLength,
   };
 };
@@ -200,6 +220,12 @@ export const publishDailyLevel = (rawOptions = {}) => {
     historyLength: history.entries.length,
   });
   if (preservedExistingDailySummary) return preservedExistingDailySummary;
+
+  const previousPayload = normalizeDailyPayload(readJsonFile(opts.todayFile, null));
+  if (history.entries.some((entry) => entry.dailyId > dailyId)
+    || (previousPayload && previousPayload.dailyId > dailyId)) {
+    throw new Error(`Refusing to regenerate an older daily payload for ${dailyId}`);
+  }
 
   const dailySecret = typeof opts.dailySecret === 'string' && opts.dailySecret.length > 0
     ? opts.dailySecret
@@ -276,6 +302,19 @@ export const publishDailyLevel = (rawOptions = {}) => {
     maxSlots,
   );
 
+  const datedFile = datedPayloadFile(opts.todayFile, dailyId);
+  // Git publishes the dated file, legacy pointer and history together.
+  // Fill the previous day's dated file when upgrading from the legacy format.
+  if (previousPayload && previousPayload.dailyId !== dailyId) {
+    const previousFile = datedPayloadFile(opts.todayFile, previousPayload.dailyId);
+    const previousDated = readJsonFile(previousFile, null);
+    const previousExists = fs.existsSync(previousFile);
+    if (previousExists && !samePayload(previousDated, previousPayload)) {
+      throw new Error(`Immutable daily conflict for ${previousPayload.dailyId}`);
+    }
+    if (!previousExists) writeJsonFile(previousFile, previousPayload);
+  }
+  writeJsonFile(datedFile, payload);
   writeJsonFile(opts.todayFile, payload);
   writeJsonFile(opts.historyFile, history);
 
@@ -287,6 +326,7 @@ export const publishDailyLevel = (rawOptions = {}) => {
     canonicalKey: materialized.canonicalKey,
     ordinal,
     wroteTodayFile: opts.todayFile,
+    wroteDatedFile: datedFile,
     wroteHistoryFile: opts.historyFile,
     historyLength: history.entries.length,
   };

@@ -12,6 +12,5 @@ export const INFINITE_OVERRIDES_REPO_FILE = `${GENERATED_DIR}/infinite_overrides
 export const INFINITE_OVERRIDES_MODULE_FILE = './generated/infinite_overrides.bin.gz';
 
 export const BUILD_IDENTITY_IGNORED_REPO_FILES = Object.freeze([
-  PUBLIC_DAILY_PAYLOAD_REPO_FILE,
-  PUBLIC_DAILY_HISTORY_REPO_FILE,
+  `public/${DAILY_DIR}`,
 ]);
