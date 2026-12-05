@@ -208,6 +208,7 @@ export const publishDailyLevel = (rawOptions = {}) => {
     readJsonFile(opts.historyFile, { schemaVersion: DAILY_HISTORY_SCHEMA_VERSION, entries: [] }),
     { schemaVersion: DAILY_HISTORY_SCHEMA_VERSION },
   );
+  const originalHistoryEntries = history.entries;
   history.entries = trimHistoryEntries(
     sortHistoryEntriesByDailyId(history.entries),
     maxSlots,
@@ -222,6 +223,11 @@ export const publishDailyLevel = (rawOptions = {}) => {
   if (preservedExistingDailySummary) return preservedExistingDailySummary;
 
   const previousPayload = normalizeDailyPayload(readJsonFile(opts.todayFile, null));
+  if (fs.existsSync(opts.todayFile) && !previousPayload) throw new Error('Invalid previous daily payload');
+  if (previousPayload && previousPayload.dailyId !== dailyId
+    && !matchesHistory(previousPayload, originalHistoryEntries.find((entry) => entry.dailyId === previousPayload.dailyId))) {
+    throw new Error(`History conflict for ${previousPayload.dailyId}: previous daily payload does not match history entry`);
+  }
   if (history.entries.some((entry) => entry.dailyId > dailyId)
     || (previousPayload && previousPayload.dailyId > dailyId)) {
     throw new Error(`Refusing to regenerate an older daily payload for ${dailyId}`);

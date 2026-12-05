@@ -92,6 +92,14 @@ jobs:
             fi
             sleep "$((attempt * 3))"
           done
+      - name: Verify public Raw independently of legacy delivery
+        continue-on-error: true
+        env:
+          PUBLISH_DATE: ${{ steps.target.outputs.publish_date }}
+        run: |
+          set -euo pipefail
+          # Git publication is complete. Raw CDN availability must not block
+          # the successful workflow_run consumed by legacy Pages clients.
           # A successful push is not proof that the public endpoint serves
           # the right puzzle. Verify the actual content, independent of Pages.
           expected="public/daily/$PUBLISH_DATE.json"
@@ -105,5 +113,6 @@ jobs:
             fi
             sleep "$((attempt * 5))"
           done
-          echo "::error::Daily commit exists but public Raw verification failed"
+          echo "::warning::Daily commit exists but public Raw verification failed"
+          echo "Raw verification failed for $PUBLISH_DATE; Git publication succeeded." >> "$GITHUB_STEP_SUMMARY"
           exit 1

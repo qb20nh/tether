@@ -322,3 +322,38 @@ test('immutable dated payload conflict fails without overwriting existing files'
   assert.throws(() => publishDailyLevel(opts), /History conflict/);
   assert.equal(fs.readFileSync(dated, 'utf8'), before);
 });
+
+test('previous legacy payload must match original history before immutable backfill', () => {
+  const fx = createFixture();
+  const publish = (day) => publishDailyLevel({
+    ...fx, nowMs: Date.UTC(2026, 0, day, 0, 0, 1), dailySecret: 'test-secret',
+  });
+  publish(1);
+  const dated = path.join(path.dirname(fx.todayFile), '2026-01-01.json');
+  const original = JSON.parse(fs.readFileSync(fx.todayFile, 'utf8'));
+  fs.unlinkSync(dated);
+  writeJson(fx.todayFile, { ...original, canonicalKey: 'mistaken-legacy-key' });
+  const before = fs.readFileSync(fx.historyFile, 'utf8');
+  assert.throws(() => publish(2), /previous daily payload does not match history/);
+  assert.equal(fs.existsSync(dated), false);
+  assert.equal(fs.existsSync(path.join(path.dirname(fx.todayFile), '2026-01-02.json')), false);
+  assert.equal(fs.readFileSync(fx.historyFile, 'utf8'), before);
+
+  // A valid legacy payload can still be backfilled during migration.
+  writeJson(fx.todayFile, original);
+  publish(2);
+  assert.deepEqual(JSON.parse(fs.readFileSync(dated, 'utf8')), original);
+});
+
+test('invalid previous legacy payload is not silently overwritten', () => {
+  const fx = createFixture();
+  const publish = (day) => publishDailyLevel({
+    ...fx, nowMs: Date.UTC(2026, 0, day, 0, 0, 1), dailySecret: 'test-secret',
+  });
+  publish(1);
+  writeJson(fx.todayFile, { dailyId: '2026-01-01' });
+  const before = fs.readFileSync(fx.todayFile, 'utf8');
+  assert.throws(() => publish(2), /Invalid previous daily payload/);
+  assert.equal(fs.readFileSync(fx.todayFile, 'utf8'), before);
+  assert.equal(fs.existsSync(path.join(path.dirname(fx.todayFile), '2026-01-02.json')), false);
+});

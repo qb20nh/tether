@@ -361,3 +361,53 @@ test('configured HTTPS endpoint preserves query parameters without using a windo
   assert.equal(url.searchParams.get('_daily'), '2026-03-07');
   assert.equal(request.options.redirect, 'error');
 });
+
+test('bare and parent-relative overrides preserve browser-relative fetch semantics', async () => {
+  for (const endpoint of ['daily/today.json', '../daily/today.json', './daily/today.json', '/daily/today.json']) {
+    let target;
+    const service = createDailyPayloadService({
+      dailyPayloadUrl: endpoint,
+      now: () => dayStart('2026-03-07') + 1000,
+      fetchImpl: async (url) => {
+        target = url;
+        return createResponse({ json: exactPayload('2026-03-07') });
+      },
+    });
+    assert.equal((await service.resolveDailyBootPayload()).dailyId, '2026-03-07');
+    assert.equal(target, endpoint + '?_daily=2026-03-07');
+  }
+});
+
+test('legacy fetch timeout releases recovery gate and allows another request', async () => {
+  let calls = 0;
+  let aborted = false;
+  let reloads = 0;
+  const listeners = new Map();
+  const service = createDailyPayloadService({
+    dailyPayloadUrl: DAILY_URL,
+    now: () => dayStart('2026-03-07') + 1000,
+    requestTimeoutMs: 5,
+    fetchImpl: async (url, options) => {
+      if (++calls === 1) {
+        options.signal.addEventListener('abort', () => { aborted = true; });
+        return new Promise(() => {});
+      }
+      return createResponse({ json: exactPayload('2026-03-07') });
+    },
+    windowObj: {
+      setTimeout: () => 1,
+      clearTimeout: () => {},
+      addEventListener: (name, fn) => listeners.set(name, fn),
+    },
+    documentObj: { visibilityState: 'visible', addEventListener: (name, fn) => listeners.set(name, fn) },
+    reloadApp: () => { reloads += 1; },
+  });
+  service.setupDailyHardInvalidationWatcher({ dailyId: null, hardInvalidateAtUtcMs: null });
+  listeners.get('online')();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(aborted, true);
+  listeners.get('visibilitychange')();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(calls, 2);
+  assert.equal(reloads, 1);
+});

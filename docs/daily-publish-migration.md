@@ -4,7 +4,8 @@ A daily puzzle is now published as `public/daily/YYYY-MM-DD.json` alongside
 the existing `today.json` and bounded history ledger, in one Git commit.
 Once a date exists it is never regenerated or replaced. The scheduled
 publisher fetches the current main branch before each attempt, uses a
-non-force push, and verifies the public Raw response after publication.
+non-force push, and verifies the public Raw response after publication. Raw verification
+failures are visible warnings and do not block legacy Pages delivery.
 A second scheduled run recovers from delayed/missed midnight publication.
 
 Production clients request their exact UTC date from the public GitHub Raw
@@ -21,7 +22,7 @@ not a rollover to yesterday, and retries on connectivity/visibility changes.
 1. Deploy the new client once. The existing daily Pages workflow remains
    enabled by default for pinned older clients, but new clients do not
    depend on it. A recovery run skips that compatibility deployment if Pages
-   already serves the same payload.
+   already serves both the same application build identity and payload.
 2. Verify the new production application and native clients on their target
    platforms (including UTC midnight, offline and updates).
 3. Once the legacy client compatibility window is over, set the repository

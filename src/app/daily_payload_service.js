@@ -8,20 +8,21 @@ import { createDailyPayloadCache } from './daily_payload_cache.js';
 // paths are supported. Never derive a request destination from window.location.
 const RELATIVE_ORIGIN = 'https://tether.invalid';
 const normalizeEndpoint = (value, directory = false) => {
-  if (typeof value !== 'string' || !value || value.includes('\\')) {
+  if (typeof value !== 'string' || !value || value !== value.trim()
+    || /[\\\u0000-\u001f\u007f]/.test(value) || value.startsWith('//')) {
     throw new Error('Invalid daily endpoint');
   }
-  const relative = value.startsWith('./') || (value.startsWith('/') && !value.startsWith('//'));
-  const url = relative ? new URL(value, RELATIVE_ORIGIN) : new URL(value);
+  const relative = !/^[A-Za-z][A-Za-z0-9+.-]*:/.test(value);
+  const url = relative ? new URL(value, RELATIVE_ORIGIN + '/app/sub/') : new URL(value);
   const localHttp = url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
   if (url.username || url.password || url.hash
     || (relative ? url.origin !== RELATIVE_ORIGIN : url.protocol !== 'https:' && !localHttp)) {
     throw new Error('Invalid daily endpoint');
   }
-  if (directory) {
-    if (url.search || !url.pathname.endsWith('/')) throw new Error('Invalid daily directory');
-  }
-  return relative ? (value.startsWith('./') ? '.' : '') + url.pathname + url.search : url.toString();
+  if (directory && (url.search || !value.endsWith('/'))) throw new Error('Invalid daily directory');
+  // Preserve the relative reference exactly. Synthetic-base resolution is
+  // used only for validation, not to rewrite the fetch destination.
+  return relative ? value : url.toString();
 };
 
 const appendDailyQuery = (endpoint, nowMs, bypassCache, includeDate = true) => {
@@ -60,22 +61,33 @@ export function createDailyPayloadService(options = {}) {
   const resolveDailyPayloadRequestUrl = ({ bypassCache = false } = {}) =>
     appendDailyQuery(legacyEndpoint, now(), bypassCache);
 
-  const fetchLegacyDailyPayload = async ({ bypassCache = false } = {}) => {
+  const fetchJsonWithTimeout = async (url) => {
     if (typeof fetchImpl !== 'function') return null;
-
+    const controller = new AbortController();
+    let timeout;
+    const deadline = new Promise((resolve) => {
+      timeout = setTimeout(() => {
+        controller.abort();
+        resolve(null);
+      }, requestTimeoutMs);
+    });
     try {
-      const url = resolveDailyPayloadRequestUrl({ bypassCache });
-      const response = await fetchImpl(url, {
-        cache: 'no-store', credentials: 'omit', redirect: 'error',
-      });
-
-      if (!response.ok) return null;
-      const parsed = normalizeDailyPayload(await response.json());
-      return parsed;
+      const request = (async () => {
+        const response = await fetchImpl(url, {
+          cache: 'no-store', credentials: 'omit', redirect: 'error', signal: controller.signal,
+        });
+        return response.ok ? response.json() : null;
+      })();
+      return await Promise.race([request, deadline]);
     } catch {
       return null;
+    } finally {
+      clearTimeout(timeout);
     }
   };
+
+  const fetchLegacyDailyPayload = async ({ bypassCache = false } = {}) =>
+    normalizeDailyPayload(await fetchJsonWithTimeout(resolveDailyPayloadRequestUrl({ bypassCache })));
 
   const cacheKey = (id) => `${datedEndpoint}|${id}`;
   const currentPayload = (raw, id) => {
@@ -90,22 +102,8 @@ export function createDailyPayloadService(options = {}) {
     return payload;
   };
 
-  const fetchValidated = async (url, id) => {
-    if (typeof fetchImpl !== 'function') return null;
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), requestTimeoutMs);
-    try {
-      // GitHub Raw rejects the existing custom-header CORS preflight.
-      const response = await fetchImpl(url, {
-        cache: 'no-store', credentials: 'omit', redirect: 'error', signal: controller.signal,
-      });
-      return response.ok ? currentPayload(await response.json(), id) : null;
-    } catch {
-      return null;
-    } finally {
-      clearTimeout(timeout);
-    }
-  };
+  const fetchValidated = async (url, id) =>
+    currentPayload(await fetchJsonWithTimeout(url), id);
 
   const fetchIndependentDaily = async ({ bypassCache = false } = {}) => {
     for (let attempt = 0; attempt < 2; attempt += 1) {
