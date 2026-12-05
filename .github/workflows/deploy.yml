@@ -54,7 +54,7 @@ jobs:
               && cmp -s public/daily/today.json /tmp/tether-pages-daily.json \
               && curl --fail --silent --show-error --max-time 15 \
                 "$base/version.json?_dailycb=$(date -u +%s)" -o /tmp/tether-pages-version.json \
-              && node scripts/check_pages_build_identity.js /tmp/tether-pages-version.json; then
+              && node scripts/check_pages_build_identity.js < /tmp/tether-pages-version.json; then
             echo "Pages already serves this build and daily payload; skip redundant deployment."
             echo "skip=true" >> "$GITHUB_OUTPUT"
           else
