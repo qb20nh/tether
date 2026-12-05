@@ -3,6 +3,8 @@ name: daily-level
 on:
   schedule:
     - cron: '50 23 * * *'
+    # Idempotent recovery if GitHub delays or loses the first scheduled run.
+    - cron: '20 0 * * *'
   workflow_dispatch:
 
 concurrency:
@@ -58,25 +60,59 @@ jobs:
           echo "publish_date=${publish_date}" >> "$GITHUB_OUTPUT"
           echo "Publishing daily payload for ${publish_date} with now-ms=${publish_ms}"
 
-      - name: Publish daily payload
-        id: publish
+      - name: Publish and atomically push daily files
         env:
           DAILY_SECRET: ${{ secrets.DAILY_SECRET }}
-        run: |
-          set -euo pipefail
-          node scripts/publish_daily_level.js --json --now-ms "${{ steps.target.outputs.publish_ms }}" | tee /tmp/daily-publish-summary.json
-          node -e "const fs=require('fs'); const summary=JSON.parse(fs.readFileSync('/tmp/daily-publish-summary.json','utf8')); fs.appendFileSync(process.env.GITHUB_OUTPUT, 'daily_id=' + String(summary.dailyId || '') + '\n'); fs.appendFileSync(process.env.GITHUB_OUTPUT, 'preserved=' + (summary.preservedExistingDaily ? 'true' : 'false') + '\n');"
-
-      - name: Commit and push daily files
+          PUBLISH_MS: ${{ steps.target.outputs.publish_ms }}
+          PUBLISH_DATE: ${{ steps.target.outputs.publish_date }}
         run: |
           set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          if git diff --quiet -- public/daily/today.json public/daily/history.json; then
-            echo "No daily file changes to commit."
-            exit 0
-          fi
-          git add public/daily/today.json public/daily/history.json
-          git commit -m "daily: publish ${{ steps.publish.outputs.daily_id }}" || exit 0
-          git pull --rebase origin main
-          git push
+
+          # Checkout happened before the midnight wait. Always regenerate
+          # against the latest main and retry a rejected non-fast-forward push.
+          # Never rebase stale generated JSON, force-push, or overwrite a date.
+          for attempt in 1 2 3 4 5; do
+            git fetch origin main
+            git reset --hard FETCH_HEAD
+            node scripts/publish_daily_level.js --json --now-ms "$PUBLISH_MS"
+            git add -- public/daily
+            if git diff --cached --quiet; then
+              echo "Daily payload already published."
+              break
+            fi
+            git commit -m "daily: publish $PUBLISH_DATE"
+            if git push origin HEAD:main; then
+              break
+            fi
+            if [ "$attempt" -eq 5 ]; then
+              echo "::error::Could not publish daily payload after five attempts"
+              exit 1
+            fi
+            sleep "$((attempt * 3))"
+          done
+      - name: Verify public Raw independently of legacy delivery
+        continue-on-error: true
+        env:
+          PUBLISH_DATE: ${{ steps.target.outputs.publish_date }}
+        run: |
+          set -euo pipefail
+          # Git publication is complete. Raw CDN availability must not block
+          # the successful workflow_run consumed by legacy Pages clients.
+          # A successful push is not proof that the public endpoint serves
+          # the right puzzle. Verify the actual content, independent of Pages.
+          expected="public/daily/$PUBLISH_DATE.json"
+          url="https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/main/$expected"
+          for attempt in 1 2 3 4 5 6; do
+            if curl --fail --silent --show-error --max-time 15 \
+                "$url?_dailycb=$(date -u +%s)" -o /tmp/tether-public-daily.json \
+                && cmp -s "$expected" /tmp/tether-public-daily.json; then
+              echo "Verified public daily payload $PUBLISH_DATE"
+              exit 0
+            fi
+            sleep "$((attempt * 5))"
+          done
+          echo "::warning::Daily commit exists but public Raw verification failed"
+          echo "Raw verification failed for $PUBLISH_DATE; Git publication succeeded." >> "$GITHUB_STEP_SUMMARY"
+          exit 1

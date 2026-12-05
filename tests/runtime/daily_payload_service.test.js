@@ -186,3 +186,228 @@ test('setupDailyHardInvalidationWatcher refetches on visibilitychange once thres
   assert.equal(fetchCount, 1);
   assert.equal(reloadCount, 1);
 });
+
+const RAW_BASE = 'https://raw.githubusercontent.com/qb20nh/tether/main/public/daily/';
+const dayStart = (id) => Date.parse(`${id}T00:00:00Z`);
+const exactPayload = (dailyId, extra = {}) => ({
+  ...createDailyPayload({ dailyId, hardInvalidateAtUtcMs: dayStart(dailyId) + 86400000 }),
+  generatedAtUtcMs: dayStart(dailyId) + 1000,
+  ...extra,
+});
+
+const independentService = (options = {}) => createDailyPayloadService({
+  dailyPayloadUrl: DAILY_URL,
+  dailyPayloadBaseUrl: RAW_BASE,
+  now: () => dayStart('2026-03-07') + 1000,
+  ...options,
+});
+
+test('independent daily uses a CORS-simple GET of the specific UTC date', async () => {
+  const payload = exactPayload('2026-03-07');
+  const requests = [];
+  const service = independentService({
+    fetchImpl: async (url, options) => {
+      requests.push({ url, options });
+      return createResponse({ json: payload });
+    },
+  });
+  assert.equal((await service.resolveDailyBootPayload()).dailyId, payload.dailyId);
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].url, RAW_BASE + '2026-03-07.json');
+  assert.equal(requests[0].options.headers, undefined);
+  assert.equal(requests[0].options.credentials, 'omit');
+});
+
+test('independent daily falls back to raw today during migration, not stale Pages', async () => {
+  const payload = exactPayload('2026-03-07');
+  const requests = [];
+  const service = independentService({
+    fetchImpl: async (url) => {
+      requests.push(url);
+      return url.includes('today.json')
+        ? createResponse({ json: payload })
+        : createResponse({ ok: false });
+    },
+  });
+  assert.equal((await service.resolveDailyBootPayload()).dailyId, payload.dailyId);
+  assert.equal(requests.length, 2);
+  assert.equal(new URL(requests[1]).pathname.endsWith('/today.json'), true);
+});
+
+test('independent daily rejects past, future, invalid schema and invalid expiry', async () => {
+  for (const payload of [
+    exactPayload('2026-03-06'),
+    exactPayload('2026-03-08'),
+    exactPayload('2026-03-07', { schemaVersion: 2 }),
+    exactPayload('2026-03-07', { hardInvalidateAtUtcMs: 1 }),
+    exactPayload('2026-03-07', { dailySlot: -1 }),
+  ]) {
+    const service = independentService({ fetchImpl: async () => createResponse({ json: payload }) });
+    assert.equal((await service.resolveDailyBootPayload()).dailyId, null);
+  }
+});
+
+test('old and independent clients re-evaluate date when a request crosses UTC midnight', async () => {
+  for (const rawBase of [null, RAW_BASE]) {
+    let nowMs = dayStart('2026-03-07') - 1000;
+    let calls = 0;
+    const service = independentService({
+      dailyPayloadBaseUrl: rawBase,
+      now: () => nowMs,
+      fetchImpl: async () => {
+        if (++calls === 1) {
+          nowMs += 2000;
+          return createResponse({ json: exactPayload('2026-03-06') });
+        }
+        return createResponse({ json: exactPayload('2026-03-07') });
+      },
+    });
+    assert.equal((await service.resolveDailyBootPayload()).dailyId, '2026-03-07');
+  }
+});
+
+test('offline cache only serves the requested day, not yesterday', async () => {
+  let nowMs = dayStart('2026-03-07') + 1000;
+  let offline = false;
+  const service = independentService({
+    now: () => nowMs,
+    fetchImpl: async () => {
+      if (offline) throw new Error('offline');
+      return createResponse({ json: exactPayload('2026-03-07') });
+    },
+  });
+  assert.equal((await service.resolveDailyBootPayload()).dailyId, '2026-03-07');
+  offline = true;
+  assert.equal((await service.resolveDailyBootPayload()).dailyId, '2026-03-07');
+  nowMs += 86400000;
+  assert.equal((await service.resolveDailyBootPayload()).dailyId, null);
+});
+
+test('concurrent same-day responses cannot replace the first accepted puzzle', async () => {
+  const waiters = [];
+  const service = independentService({
+    fetchImpl: () => new Promise((resolve) => waiters.push(resolve)),
+  });
+  const first = service.fetchDailyPayload();
+  const second = service.fetchDailyPayload();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  waiters[0](createResponse({ json: exactPayload('2026-03-07', { canonicalKey: 'first' }) }));
+  assert.equal((await first).canonicalKey, 'first');
+  waiters[1](createResponse({ json: exactPayload('2026-03-07', { canonicalKey: 'second' }) }));
+  assert.equal((await second).canonicalKey, 'first');
+});
+
+test('missing daily at boot retries on connectivity recovery without duplicate reloads', async () => {
+  let reloads = 0;
+  const listeners = new Map();
+  const service = independentService({
+    fetchImpl: async () => createResponse({ json: exactPayload('2026-03-07') }),
+    windowObj: {
+      setTimeout: () => 1,
+      clearTimeout: () => {},
+      addEventListener: (name, fn) => listeners.set(name, fn),
+    },
+    documentObj: { visibilityState: 'visible', addEventListener: (name, fn) => listeners.set(name, fn) },
+    reloadApp: () => { reloads += 1; },
+  });
+  service.setupDailyHardInvalidationWatcher({ dailyId: null, hardInvalidateAtUtcMs: null });
+  listeners.get('online')();
+  listeners.get('visibilitychange')();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(reloads, 1);
+});
+
+test('relative daily endpoints never derive their destination from the address bar', async () => {
+  const requests = [];
+  const service = createDailyPayloadService({
+    dailyPayloadUrl: './daily/today.json',
+    now: () => dayStart('2026-03-07') + 1000,
+    windowObj: { get location() { throw new Error('Address bar must not be read'); } },
+    fetchImpl: async (url, options) => {
+      requests.push({ url, options });
+      return createResponse({ json: exactPayload('2026-03-07') });
+    },
+  });
+  assert.equal((await service.resolveDailyBootPayload()).dailyId, '2026-03-07');
+  assert.equal(requests[0].url, './daily/today.json?_daily=2026-03-07');
+  assert.equal(requests[0].options.credentials, 'omit');
+  assert.equal(requests[0].options.redirect, 'error');
+});
+
+test('daily endpoint configuration rejects unsupported transports and ambiguous URLs', () => {
+  for (const dailyPayloadUrl of ['file:///daily/today.json', 'http://example.com/daily/today.json',
+    '//example.com/daily/today.json', 'https://example.com/daily/today.json#fragment']) {
+    assert.throws(() => createDailyPayloadService({ dailyPayloadUrl }));
+  }
+  assert.throws(() => createDailyPayloadService({
+    dailyPayloadUrl: DAILY_URL,
+    dailyPayloadBaseUrl: 'https://example.com/daily/?query=1',
+  }));
+});
+
+test('configured HTTPS endpoint preserves query parameters without using a window URL', async () => {
+  let request;
+  const service = createDailyPayloadService({
+    dailyPayloadUrl: 'https://example.com/daily/today.json?channel=prod',
+    now: () => dayStart('2026-03-07') + 1000,
+    fetchImpl: async (url, options) => {
+      request = { url, options };
+      return createResponse({ json: exactPayload('2026-03-07') });
+    },
+  });
+  assert.equal((await service.resolveDailyBootPayload()).dailyId, '2026-03-07');
+  const url = new URL(request.url);
+  assert.equal(url.searchParams.get('channel'), 'prod');
+  assert.equal(url.searchParams.get('_daily'), '2026-03-07');
+  assert.equal(request.options.redirect, 'error');
+});
+
+test('bare and parent-relative overrides preserve browser-relative fetch semantics', async () => {
+  for (const endpoint of ['daily/today.json', '../daily/today.json', './daily/today.json', '/daily/today.json']) {
+    let target;
+    const service = createDailyPayloadService({
+      dailyPayloadUrl: endpoint,
+      now: () => dayStart('2026-03-07') + 1000,
+      fetchImpl: async (url) => {
+        target = url;
+        return createResponse({ json: exactPayload('2026-03-07') });
+      },
+    });
+    assert.equal((await service.resolveDailyBootPayload()).dailyId, '2026-03-07');
+    assert.equal(target, endpoint + '?_daily=2026-03-07');
+  }
+});
+
+test('legacy fetch timeout releases recovery gate and allows another request', async () => {
+  let calls = 0;
+  let aborted = false;
+  let reloads = 0;
+  const listeners = new Map();
+  const service = createDailyPayloadService({
+    dailyPayloadUrl: DAILY_URL,
+    now: () => dayStart('2026-03-07') + 1000,
+    requestTimeoutMs: 5,
+    fetchImpl: async (url, options) => {
+      if (++calls === 1) {
+        options.signal.addEventListener('abort', () => { aborted = true; });
+        return new Promise(() => {});
+      }
+      return createResponse({ json: exactPayload('2026-03-07') });
+    },
+    windowObj: {
+      setTimeout: () => 1,
+      clearTimeout: () => {},
+      addEventListener: (name, fn) => listeners.set(name, fn),
+    },
+    documentObj: { visibilityState: 'visible', addEventListener: (name, fn) => listeners.set(name, fn) },
+    reloadApp: () => { reloads += 1; },
+  });
+  service.setupDailyHardInvalidationWatcher({ dailyId: null, hardInvalidateAtUtcMs: null });
+  listeners.get('online')();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(aborted, true);
+  listeners.get('visibilitychange')();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(calls, 2);
+  assert.equal(reloads, 1);
+});

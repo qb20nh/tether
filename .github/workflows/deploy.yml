@@ -3,6 +3,8 @@ name: Deploy static content to Pages
 on:
   push:
     branches: ["main"]
+    paths-ignore:
+      - "public/daily/**"
   workflow_run:
     workflows: ["daily-level"]
     types: [completed]
@@ -15,15 +17,18 @@ permissions:
   pages: write
   id-token: write
 
-# Allow only one concurrent deployment, skipping runs queued between the run in-progress and latest queued.
-# However, do NOT cancel in-progress runs as we want to allow these production deployments to complete.
-concurrency:
-  group: "pages"
-  cancel-in-progress: false
-
 jobs:
   deploy:
-    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    # Old pinned web clients still read Pages today.json. Keep their
+    # compatibility deployment until the migration is complete, then set
+    # TETHER_LEGACY_DAILY_PAGES_DEPLOY=false to stop daily app redeploys.
+    if: github.event_name != 'workflow_run' || (github.event.workflow_run.conclusion == 'success' && vars.TETHER_LEGACY_DAILY_PAGES_DEPLOY != 'false')
+    # A skipped legacy job must not evict a pending app-push job. Preserve
+    # queued deploys as well as the one in progress.
+    concurrency:
+      group: "pages"
+      queue: max
+      cancel-in-progress: false
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
@@ -34,13 +39,37 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Check legacy daily deployment freshness
+        id: legacy
+        if: github.event_name == 'workflow_run'
+        run: |
+          set -euo pipefail
+          host="$(tr -d '\r\n' < public/CNAME)"
+          project="${GITHUB_REPOSITORY#*/}"
+          base="https://$host/$project"
+          # Both application identity and payload bytes must match. A daily
+          # recovery run can otherwise skip unpublished application changes.
+          if curl --fail --silent --show-error --max-time 15 \
+              "$base/daily/today.json?_dailycb=$(date -u +%s)" -o /tmp/tether-pages-daily.json \
+              && cmp -s public/daily/today.json /tmp/tether-pages-daily.json \
+              && curl --fail --silent --show-error --max-time 15 \
+                "$base/version.json?_dailycb=$(date -u +%s)" -o /tmp/tether-pages-version.json \
+              && node scripts/check_pages_build_identity.js < /tmp/tether-pages-version.json; then
+            echo "Pages already serves this build and daily payload; skip redundant deployment."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Setup pnpm
+        if: steps.legacy.outputs.skip != 'true'
         uses: pnpm/action-setup@v4
         with:
           version: 10.30.3
           run_install: false
       
       - name: Setup Node
+        if: steps.legacy.outputs.skip != 'true'
         uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -48,31 +77,40 @@ jobs:
           cache-dependency-path: pnpm-lock.yaml
           
       - name: Install dependencies
+        if: steps.legacy.outputs.skip != 'true'
         run: pnpm install --frozen-lockfile
 
       - name: Check duplication threshold
+        if: steps.legacy.outputs.skip != 'true'
         run: pnpm run verify:duplication
 
       - name: Resolve app build identity (ignore daily-content-only commits)
+        if: steps.legacy.outputs.skip != 'true'
         run: node scripts/resolve_build_identity.js >> "$GITHUB_ENV"
         
       - name: Build
+        if: steps.legacy.outputs.skip != 'true'
         run: pnpm run build
 
       - name: Verify PWA build artifact
+        if: steps.legacy.outputs.skip != 'true'
         run: node scripts/verify_pages_pwa_build.js
 
       - name: Verify release build excludes debug artifacts
+        if: steps.legacy.outputs.skip != 'true'
         run: pnpm run verify:release-no-debug
         
       - name: Setup Pages
+        if: steps.legacy.outputs.skip != 'true'
         uses: actions/configure-pages@v4
         
       - name: Upload artifact
+        if: steps.legacy.outputs.skip != 'true'
         uses: actions/upload-pages-artifact@v3
         with:
           path: './dist'
           
       - name: Deploy to GitHub Pages
+        if: steps.legacy.outputs.skip != 'true'
         id: deployment
         uses: actions/deploy-pages@v4
