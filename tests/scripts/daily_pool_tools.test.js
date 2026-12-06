@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  addUtcDaysToDateId,
   buildSecretPermutation,
   computeDayOrdinal,
   materializeDailyLevelForSlot,
@@ -47,4 +48,15 @@ test('materialized daily level witness validates', () => {
   assert.equal(typeof daily.canonicalKey, 'string');
   assert.equal(daily.canonicalKey.length > 0, true);
   assert.equal(replayWitnessAndValidate(daily.level), true);
+});
+
+
+test('UTC day arithmetic rejects rollover outside representable dates', () => {
+  assert.equal(addUtcDaysToDateId('2000-02-28', 1), '2000-02-29');
+  assert.equal(addUtcDaysToDateId('2100-02-28', 1), '2100-03-01');
+  assert.equal(addUtcDaysToDateId('0000-01-02', -1), '0000-01-01');
+  assert.throws(() => addUtcDaysToDateId('0000-01-01', -1), RangeError);
+  assert.throws(() => addUtcDaysToDateId('9999-12-31', 1), RangeError);
+  assert.throws(() => addUtcDaysToDateId('2026-01-01', Number.MAX_SAFE_INTEGER), RangeError);
+  assert.throws(() => computeDayOrdinal('1900-02-29'), TypeError);
 });

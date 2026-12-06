@@ -194,8 +194,9 @@ const resolveStableGeneratedAtUtcMs = ({
 export const publishDailyLevel = (rawOptions = {}) => {
   const opts = { ...DEFAULTS, ...rawOptions };
 
-  const nowMs = Number.isInteger(opts.nowMs) ? opts.nowMs : Date.now();
+  const nowMs = opts.nowMs ?? Date.now();
   const dailyId = utcDateIdFromMs(nowMs);
+  if (!dailyId) throw new Error('Invalid publish clock');
   const manifest = readJsonFile(opts.manifestFile);
   const maxSlots = Number.isInteger(manifest?.maxSlots) ? manifest.maxSlots : DAILY_POOL_MAX_SLOTS;
   if (!Number.isInteger(maxSlots) || maxSlots <= 0) {

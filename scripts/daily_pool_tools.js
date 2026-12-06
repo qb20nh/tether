@@ -311,7 +311,9 @@ export const addUtcDaysToDateId = (dateId, deltaDays) => {
   if (!Number.isInteger(deltaDays)) {
     throw new TypeError(`deltaDays must be an integer, got ${deltaDays}`);
   }
-  return utcDateIdFromMs(utcStartMsFromDateId(dateId) + (deltaDays * DAY_MS));
+  const targetId = utcDateIdFromMs(utcStartMsFromDateId(dateId) + (deltaDays * DAY_MS));
+  if (!targetId) throw new RangeError('UTC date outside supported range');
+  return targetId;
 };
 
 export const computeDayOrdinal = (dateId, epochDateId = DAILY_POOL_EPOCH_UTC_DATE) => {

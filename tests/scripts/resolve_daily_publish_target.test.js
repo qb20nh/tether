@@ -37,3 +37,14 @@ test('manual CLI emits current and target outputs for the same UTC date', () => 
   assert.equal(Number(publishMs), Date.parse(`${date}T00:00:01Z`));
   assert.equal(currentMs, publishMs);
 });
+
+test('invalid and out-of-range clocks fail before producing a publish target', () => {
+  for (const nowMs of [NaN, Infinity, -Infinity, null, '2026-12-06', 0.5,
+    Number.MAX_SAFE_INTEGER, -Number.MAX_SAFE_INTEGER, Date.parse('+010000-01-01T00:00:00Z')]) {
+    assert.throws(() => resolveDailyPublishTarget({ nowMs }), /Invalid publish clock/);
+  }
+  assert.throws(() => resolve('9999-12-31T23:59:59.999Z', primary), /outside supported range/);
+  assert.equal(resolve('0099-12-31T23:59:59.999Z', primary).publishDate, '0100-01-01');
+  assert.equal(resolve('2000-02-29T23:59:59.999Z', primary).publishDate, '2000-03-01');
+  assert.equal(resolve('2100-02-28T23:59:59.999Z', primary).publishDate, '2100-03-01');
+});

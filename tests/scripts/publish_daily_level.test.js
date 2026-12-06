@@ -387,3 +387,12 @@ test('a primary recovered at 23:59 publishes a missing current date before tomor
   assert.equal(publishDailyLevel({ ...options, nowMs: target.publishMs }).preservedExistingDaily, true);
   assert.deepEqual(read(dated(second.dailyId)), read(fx.todayFile));
 });
+
+
+test('publisher rejects invalid explicit clocks without writing daily files', () => {
+  const fx = createFixture();
+  for (const nowMs of [NaN, Infinity, -Infinity, 0.5, Number.MAX_SAFE_INTEGER]) {
+    assert.throws(() => publishDailyLevel({ ...fx, nowMs, dailySecret: 'test-secret' }), /Invalid publish clock/);
+  }
+  assert.equal(fs.existsSync(fx.todayFile), false);
+});

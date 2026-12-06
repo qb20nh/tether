@@ -71,3 +71,18 @@ E2E_BASE_URL=http://127.0.0.1:5174/ node --test tests/e2e/independent_daily_publ
 The E2E test injects controlled Raw/Pages responses and verifies real
 IndexedDB behavior across reloads and simultaneous tabs. Set
 `E2E_CHROMIUM_EXECUTABLE` if using an existing Chromium executable.
+
+## Time model
+
+The daily identifier is the Gregorian UTC calendar date, independent of
+device time zone, daylight-saving changes, locale, or local midnight.
+JavaScript and the scheduler use POSIX epoch milliseconds (a day is
+86,400,000 ms); an inserted UTC leap second is not a representable ISO
+second in JavaScript Date. Repeated or smeared clock ticks do not create a
+second date/puzzle. The exact four-digit Gregorian date is validated by
+round-tripping, and an invalid/out-of-range clock cannot initiate daily
+requests. The active client rechecks wall-clock date periodically and on
+visibility/connectivity changes, without repeated same-day network traffic.
+It re-evaluates both forward and backward jumps when a valid replacement
+payload is available. A wildly inaccurate device clock cannot be corrected
+without a trusted time source; no change is made to the system clock.

@@ -411,3 +411,109 @@ test('legacy fetch timeout releases recovery gate and allows another request', a
   assert.equal(calls, 2);
   assert.equal(reloads, 1);
 });
+
+test('invalid client clocks do not fetch, and valid time recovers without reload loops', async () => {
+  let nowMs = NaN;
+  let calls = 0;
+  const service = independentService({
+    now: () => nowMs,
+    fetchImpl: async () => { calls += 1; return createResponse({ json: exactPayload('2026-03-07') }); },
+  });
+  for (const value of [NaN, Infinity, -Infinity, Number.MAX_SAFE_INTEGER, null, 0.5]) {
+    nowMs = value;
+    assert.equal((await service.resolveDailyBootPayload()).dailyId, null);
+  }
+  assert.equal(calls, 0);
+  nowMs = dayStart('2026-03-07') + 1000;
+  assert.equal((await service.resolveDailyBootPayload()).dailyId, '2026-03-07');
+  assert.equal(calls, 1);
+});
+
+test('clock watcher handles forward and backward date jumps and re-arms after early timer', async () => {
+  const base = dayStart('2026-03-07');
+  for (const [bootId, newId] of [['2026-03-07', '2026-03-08'], ['2026-03-07', '2026-03-06']]) {
+    let nowMs = base + 1000;
+    let callback;
+    let delay;
+    let fetches = 0;
+    let reloads = 0;
+    const service = independentService({
+      now: () => nowMs,
+      fetchImpl: async () => { fetches++; return createResponse({ json: exactPayload(newId) }); },
+      windowObj: {
+        setTimeout: (fn, ms) => { callback = fn; delay = ms; return 1; },
+        clearTimeout: () => {},
+        addEventListener: () => {},
+      },
+      documentObj: { visibilityState: 'visible', addEventListener: () => {} },
+      reloadApp: () => { reloads++; },
+    });
+    service.setupDailyHardInvalidationWatcher({ dailyId: bootId, hardInvalidateAtUtcMs: base + 86400000 });
+    assert.ok(delay > 0 && delay <= 30000);
+    callback(); // Early callback or backward clock within the same UTC day.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.equal(fetches, 0);
+    assert.ok(delay > 0 && delay <= 30000);
+    nowMs = NaN;
+    callback();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.equal(fetches, 0);
+    assert.ok(delay > 0 && delay <= 30000);
+    nowMs = dayStart(newId) + 120000;
+    callback();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.equal(fetches, 1);
+    assert.equal(reloads, 1);
+  }
+});
+
+test('UTC leap-second boundary follows POSIX milliseconds; repeated final ms retains one date', () => {
+  const end = Date.parse('2016-12-31T23:59:59.999Z');
+  assert.equal(utcDateIdFromMs(end), '2016-12-31');
+  assert.equal(utcDateIdFromMs(end), '2016-12-31');
+  assert.equal(utcDateIdFromMs(end + 1), '2017-01-01');
+  assert.equal(utcDateIdFromMs(Date.parse('2016-12-31T23:59:60Z')), null);
+});
+
+test('legacy payload requests reject invalid UTC dates and out-of-range clocks', async () => {
+  let calls = 0;
+  const service = createDailyPayloadService({
+    dailyPayloadUrl: DAILY_URL,
+    now: () => NaN,
+    fetchImpl: async () => { calls++; return createResponse({ json: exactPayload('2026-03-07') }); },
+  });
+  assert.equal((await service.resolveDailyBootPayload()).dailyId, null);
+  assert.equal(calls, 0);
+  assert.equal(normalizeDailyPayload({ ...exactPayload('2026-03-07'), dailyId: '2026-02-30' }), null);
+});
+
+test('legacy payload expiry cannot stretch the current UTC daily countdown or block rollover', async () => {
+  let nowMs = dayStart('2026-03-07') + 1000;
+  let timer;
+  let reloaded = 0;
+  const service = createDailyPayloadService({
+    dailyPayloadUrl: DAILY_URL,
+    now: () => nowMs,
+    fetchImpl: async () => createResponse({ json: exactPayload(utcDateIdFromMs(nowMs), {
+      hardInvalidateAtUtcMs: Number.MAX_SAFE_INTEGER,
+    }) }),
+    windowObj: {
+      setTimeout: (callback) => { timer = callback; return 1; },
+      clearTimeout: () => {},
+      addEventListener: () => {},
+    },
+    documentObj: { visibilityState: 'visible', addEventListener: () => {} },
+    reloadApp: () => { reloaded++; },
+  });
+  const boot = await service.resolveDailyBootPayload();
+  assert.equal(boot.hardInvalidateAtUtcMs, dayStart('2026-03-08'));
+  service.setupDailyHardInvalidationWatcher({ ...boot, hardInvalidateAtUtcMs: Number.MAX_SAFE_INTEGER });
+  nowMs = dayStart('2026-03-08') + 1000;
+  timer();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(reloaded, 0); // Existing grace preserved.
+  nowMs = dayStart('2026-03-08') + 61000;
+  timer();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(reloaded, 1);
+});

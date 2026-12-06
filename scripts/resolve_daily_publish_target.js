@@ -1,24 +1,28 @@
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
+import { utcDateIdFromMs, parseUtcDateIdStartMs } from '../src/shared/utc_date.js';
 
 export const resolveDailyPublishTarget = ({
   nowMs = Date.now(),
   event = '',
   schedule = '',
 } = {}) => {
+  const id = utcDateIdFromMs(nowMs);
+  if (!id) throw new Error('Invalid publish clock');
   const now = new Date(nowMs);
-  if (!Number.isFinite(now.getTime())) throw new Error('Invalid publish clock');
   // Only the primary scheduled run can publish tomorrow, and only within
   // the existing one-minute prepublication window. Manual recovery and
   // periodic reconciliation always target the current UTC date.
   const prepublish = event === 'schedule'
     && schedule === '53 23 * * *'
     && now.getUTCHours() === 23 && now.getUTCMinutes() === 59;
-  const today = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
-  const date = new Date(today + Number(prepublish) * 86400000);
+  const today = parseUtcDateIdStartMs(id);
+  const targetMs = today + Number(prepublish) * 86400000;
+  const publishDate = utcDateIdFromMs(targetMs);
+  if (!publishDate) throw new Error('Publish date outside supported range');
   return {
-    publishDate: date.toISOString().slice(0, 10),
-    publishMs: date.getTime() + 1000,
+    publishDate,
+    publishMs: targetMs + 1000,
     currentMs: today + 1000,
   };
 };

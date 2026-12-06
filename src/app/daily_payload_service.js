@@ -58,8 +58,8 @@ export function createDailyPayloadService(options = {}) {
   const legacyEndpoint = normalizeEndpoint(dailyPayloadUrl);
   const datedEndpoint = dailyPayloadBaseUrl ? normalizeEndpoint(dailyPayloadBaseUrl, true) : null;
 
-  const resolveDailyPayloadRequestUrl = ({ bypassCache = false } = {}) =>
-    appendDailyQuery(legacyEndpoint, now(), bypassCache);
+  const resolveDailyPayloadRequestUrl = ({ bypassCache = false, nowMs = now() } = {}) =>
+    appendDailyQuery(legacyEndpoint, nowMs, bypassCache);
 
   const fetchJsonWithTimeout = async (url) => {
     if (typeof fetchImpl !== 'function') return null;
@@ -86,8 +86,11 @@ export function createDailyPayloadService(options = {}) {
     }
   };
 
-  const fetchLegacyDailyPayload = async ({ bypassCache = false } = {}) =>
-    normalizeDailyPayload(await fetchJsonWithTimeout(resolveDailyPayloadRequestUrl({ bypassCache })));
+  const fetchLegacyDailyPayload = async ({ bypassCache = false } = {}) => {
+    const nowMs = now();
+    if (!utcDateIdFromMs(nowMs)) return null;
+    return normalizeDailyPayload(await fetchJsonWithTimeout(resolveDailyPayloadRequestUrl({ bypassCache, nowMs })));
+  };
 
   const cacheKey = (id) => `${datedEndpoint}|${id}`;
   const currentPayload = (raw, id) => {
@@ -107,20 +110,22 @@ export function createDailyPayloadService(options = {}) {
 
   const fetchIndependentDaily = async ({ bypassCache = false } = {}) => {
     for (let attempt = 0; attempt < 2; attempt += 1) {
-      const id = utcDateIdFromMs(now());
+      const nowMs = now();
+      const id = utcDateIdFromMs(nowMs);
+      if (!id) return null;
       const cached = currentPayload(await dailyCache.get(cacheKey(id)), id);
       if (utcDateIdFromMs(now()) !== id) continue;
       if (cached && !bypassCache) return cached;
-      const url = appendDailyQuery(`${datedEndpoint}${id}.json`, now(), bypassCache, false);
+      const url = appendDailyQuery(`${datedEndpoint}${id}.json`, nowMs, bypassCache, false);
       let payload = await fetchValidated(url, id);
       // Legacy endpoint is a migration fallback, not an authority for dates.
       // The raw today.json fallback also serves clients before the first
       // dated publication without requiring a Pages deployment.
       if (!payload) {
-        const fallback = appendDailyQuery(`${datedEndpoint}today.json`, now(), bypassCache);
+        const fallback = appendDailyQuery(`${datedEndpoint}today.json`, nowMs, bypassCache);
         payload = await fetchValidated(fallback, id);
       }
-      if (!payload) payload = await fetchValidated(resolveDailyPayloadRequestUrl({ bypassCache }), id);
+      if (!payload) payload = await fetchValidated(resolveDailyPayloadRequestUrl({ bypassCache, nowMs }), id);
       if (utcDateIdFromMs(now()) !== id) continue;
       const accepted = payload
         ? await dailyCache.accept(cacheKey(id), payload)
@@ -146,7 +151,7 @@ export function createDailyPayloadService(options = {}) {
       todayId = utcDateIdFromMs(nowMs);
       payload = await fetchDailyPayload({ bypassCache: true });
     }
-    if (!payload) {
+    if (!payload || !todayId || utcDateIdFromMs(now()) !== todayId) {
       return {
         dailyLevel: null,
         dailyId: null,
@@ -170,7 +175,7 @@ export function createDailyPayloadService(options = {}) {
       todayId = utcDateIdFromMs(now());
     }
 
-    if (payload.dailyId !== todayId) {
+    if (!todayId || payload.dailyId !== todayId) {
       return {
         dailyLevel: null,
         dailyId: null,
@@ -182,16 +187,17 @@ export function createDailyPayloadService(options = {}) {
     return {
       dailyLevel: payload.level,
       dailyId: payload.dailyId,
-      hardInvalidateAtUtcMs: payload.hardInvalidateAtUtcMs,
+      hardInvalidateAtUtcMs: parseUtcDateIdStartMs(todayId) + 86400000,
       stalePayload: null,
     };
   };
 
   const setupDailyHardInvalidationWatcher = (bootDaily) => {
     if (!bootDaily || !windowObj || !documentObj) return;
-    const thresholdMs = Number.isInteger(bootDaily.hardInvalidateAtUtcMs) && bootDaily.dailyId
-      ? bootDaily.hardInvalidateAtUtcMs + dailyHardInvalidateGraceMs
-      : now();
+    const bootDateStart = parseUtcDateIdStartMs(bootDaily.dailyId);
+    const thresholdMs = bootDateStart === null
+      ? now()
+      : bootDateStart + 86400000 + dailyHardInvalidateGraceMs;
     let reloading = false;
     let inFlight = null;
     let timer = null;
@@ -202,9 +208,26 @@ export function createDailyPayloadService(options = {}) {
         void maybeRefetch();
       }, delay);
     };
+    const scheduleNext = () => {
+      // Re-evaluate wall-clock changes even while the tab remains visible.
+      // Never pass a multi-day delay (or NaN) to a browser timer.
+      const remaining = thresholdMs - now();
+      const delay = Number.isFinite(remaining) && remaining > 0
+        ? Math.min(retryDelayMs, remaining + 25)
+        : retryDelayMs;
+      schedule(delay);
+    };
     const maybeRefetch = () => {
-      if (reloading || now() < thresholdMs) return;
+      if (reloading) return;
       if (inFlight) return inFlight;
+      const nowMs = now();
+      const id = utcDateIdFromMs(nowMs);
+      const isBackwardDate = id && bootDaily.dailyId && id < bootDaily.dailyId;
+      if (!id || (bootDaily.dailyId && id === bootDaily.dailyId)
+        || (!isBackwardDate && bootDaily.dailyId && nowMs < thresholdMs)) {
+        scheduleNext();
+        return;
+      }
       inFlight = (async () => {
         try {
           const payload = await fetchDailyPayload({ bypassCache: true });
@@ -220,7 +243,9 @@ export function createDailyPayloadService(options = {}) {
       })();
       return inFlight;
     };
-    schedule(Math.max(0, thresholdMs - now()) + 25);
+    // Missing payloads should retry immediately even when the clock was invalid.
+    if (!bootDaily.dailyId) schedule(25);
+    else scheduleNext();
     documentObj.addEventListener('visibilitychange', () => {
       if (documentObj.visibilityState === 'visible') void maybeRefetch();
     });

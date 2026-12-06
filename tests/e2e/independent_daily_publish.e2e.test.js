@@ -140,3 +140,53 @@ test('production daily remains independent of Pages and persists an immutable ca
     await concurrent.close();
   } finally { await browser.close(); }
 });
+
+test('production client remains UTC-based across live timezone and wall-clock date changes', async (t) => {
+  let browser;
+  try {
+    const { chromium } = await import('playwright');
+    browser = await chromium.launch({
+      headless: true,
+      ...(process.env.E2E_CHROMIUM_EXECUTABLE ? { executablePath: process.env.E2E_CHROMIUM_EXECUTABLE } : {}),
+    });
+  } catch (error) {
+    t.skip(`chromium unavailable: ${error.message}`);
+    return;
+  }
+  try {
+    const context = await browser.newContext();
+    await installClock(context);
+    let requests = 0;
+    await context.route(RAW_ROOT + '**', (route) => {
+      requests += 1;
+      const name = new URL(route.request().url()).pathname.split('/').at(-1);
+      const id = [yesterday, today, tomorrow].find((date) => name === date + '.json');
+      return fulfill(route, id ? payloadFor(id) : null);
+    });
+    const page = await context.newPage();
+    await page.goto(BASE_URL);
+    await page.waitForSelector('#levelSel');
+    const cdp = await context.newCDPSession(page);
+    const before = requests;
+    for (const timezoneId of ['Asia/Seoul', 'Pacific/Kiritimati', 'Pacific/Honolulu', 'America/New_York', 'Europe/Berlin']) {
+      await cdp.send('Emulation.setTimezoneOverride', { timezoneId: '' });
+      await cdp.send('Emulation.setTimezoneOverride', { timezoneId });
+      assert.equal(await page.evaluate(() => Intl.DateTimeFormat().resolvedOptions().timeZone), timezoneId);
+      await page.evaluate(() => window.dispatchEvent(new Event('online')));
+      assert.equal(requests, before);
+      assert.ok((await cachePayloads(page)).some((p) => p.dailyId === today));
+    }
+    for (const date of [tomorrow, yesterday]) {
+      await page.evaluate((ms) => setTestClock(ms), dayStart(date) + 120000);
+      await Promise.all([
+        page.waitForEvent('load', { timeout: 15000 }),
+        page.evaluate(() => window.dispatchEvent(new Event('online'))),
+      ]);
+      await page.waitForSelector('#levelSel');
+      assert.ok((await cachePayloads(page)).some((p) => p.dailyId === date));
+    }
+    await context.close();
+  } finally {
+    await browser.close();
+  }
+});
