@@ -2,17 +2,21 @@ name: daily-level
 
 on:
   schedule:
-    - cron: '50 23 * * *'
-    # Idempotent recovery if GitHub delays or loses the first scheduled run.
-    - cron: '20 0 * * *'
+    # Move the primary away from the old cron to re-register its scheduler.
+    - cron: '53 23 * * *'
+    # Reconcile throughout the UTC day, even if both midnight-adjacent
+    # events are dropped. Off-hour minutes avoid GitHub's peak backlog.
+    - cron: '7,37 * * * *'
   workflow_dispatch:
 
 concurrency:
   group: daily-level
+  queue: max
   cancel-in-progress: false
 
 jobs:
   publish:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -27,7 +31,8 @@ jobs:
         with:
           node-version: 22
 
-      - name: Wait until 23:59 UTC when applicable
+      - name: Wait until 23:59 UTC for the primary schedule only
+        if: github.event_name == 'schedule' && github.event.schedule == '53 23 * * *'
         run: |
           set -euo pipefail
           hour="$(date -u +%H)"
@@ -46,24 +51,16 @@ jobs:
 
       - name: Resolve publish timestamp
         id: target
-        run: |
-          set -euo pipefail
-          hour="$(date -u +%H)"
-          if [ "$hour" = "23" ]; then
-            publish_ms="$(date -u -d "tomorrow 00:00:01" +%s000)"
-            publish_date="$(date -u -d "tomorrow" +%F)"
-          else
-            publish_ms="$(date -u -d "today 00:00:01" +%s000)"
-            publish_date="$(date -u +%F)"
-          fi
-          echo "publish_ms=${publish_ms}" >> "$GITHUB_OUTPUT"
-          echo "publish_date=${publish_date}" >> "$GITHUB_OUTPUT"
-          echo "Publishing daily payload for ${publish_date} with now-ms=${publish_ms}"
+        env:
+          DAILY_EVENT: ${{ github.event_name }}
+          DAILY_SCHEDULE: ${{ github.event.schedule }}
+        run: node scripts/resolve_daily_publish_target.js >> "$GITHUB_OUTPUT"
 
       - name: Publish and atomically push daily files
         env:
           DAILY_SECRET: ${{ secrets.DAILY_SECRET }}
           PUBLISH_MS: ${{ steps.target.outputs.publish_ms }}
+          CURRENT_MS: ${{ steps.target.outputs.current_ms }}
           PUBLISH_DATE: ${{ steps.target.outputs.publish_date }}
         run: |
           set -euo pipefail
@@ -76,6 +73,11 @@ jobs:
           for attempt in 1 2 3 4 5; do
             git fetch origin main
             git reset --hard FETCH_HEAD
+            # If the primary is the first surviving run of the entire day,
+            # repair today's missing immutable file before prepublishing.
+            if [ "$CURRENT_MS" != "$PUBLISH_MS" ]; then
+              node scripts/publish_daily_level.js --json --now-ms "$CURRENT_MS"
+            fi
             node scripts/publish_daily_level.js --json --now-ms "$PUBLISH_MS"
             git add -- public/daily
             if git diff --cached --quiet; then
