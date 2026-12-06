@@ -1981,6 +1981,13 @@
       "canonicalKey": "d745b58510bfc8df35cc60c59802249d",
       "poolVersion": "v1",
       "publishedAtUtcMs": 1796428801000
+    },
+    {
+      "dailyId": "2026-12-06",
+      "dailySlot": 2533,
+      "canonicalKey": "c6afeba6d292a8e53fbbfe2c1c832bd7",
+      "poolVersion": "v1",
+      "publishedAtUtcMs": 1796515201000
     }
   ]
 }
