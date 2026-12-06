@@ -60,6 +60,7 @@ jobs:
         env:
           DAILY_SECRET: ${{ secrets.DAILY_SECRET }}
           PUBLISH_MS: ${{ steps.target.outputs.publish_ms }}
+          CURRENT_MS: ${{ steps.target.outputs.current_ms }}
           PUBLISH_DATE: ${{ steps.target.outputs.publish_date }}
         run: |
           set -euo pipefail
@@ -72,6 +73,11 @@ jobs:
           for attempt in 1 2 3 4 5; do
             git fetch origin main
             git reset --hard FETCH_HEAD
+            # If the primary is the first surviving run of the entire day,
+            # repair today's missing immutable file before prepublishing.
+            if [ "$CURRENT_MS" != "$PUBLISH_MS" ]; then
+              node scripts/publish_daily_level.js --json --now-ms "$CURRENT_MS"
+            fi
             node scripts/publish_daily_level.js --json --now-ms "$PUBLISH_MS"
             git add -- public/daily
             if git diff --cached --quiet; then

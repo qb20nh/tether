@@ -9,7 +9,9 @@ failures are visible warnings and do not block legacy Pages delivery.
 The midnight-adjacent primary is backed by idempotent reconciliation at
 07 and 37 minutes of every UTC hour, not just a single retry. A manual
 run always targets the current UTC date; the primary alone may target
-tomorrow in the existing final minute before midnight. All publishing jobs
+tomorrow in the existing final minute before midnight. The primary repairs
+the current date first, so even a full day of missed triggers cannot be
+silently skipped if the primary finally runs. All publishing jobs
 queue rather than cancelling an earlier pending recovery.
 Manual recovery is restricted to the main branch.
 

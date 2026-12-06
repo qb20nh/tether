@@ -14,10 +14,13 @@ export const resolveDailyPublishTarget = ({
   const prepublish = event === 'schedule'
     && schedule === '53 23 * * *'
     && now.getUTCHours() === 23 && now.getUTCMinutes() === 59;
-  const date = new Date(Date.UTC(
-    now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + Number(prepublish),
-  ));
-  return { publishDate: date.toISOString().slice(0, 10), publishMs: date.getTime() + 1000 };
+  const today = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+  const date = new Date(today + Number(prepublish) * 86400000);
+  return {
+    publishDate: date.toISOString().slice(0, 10),
+    publishMs: date.getTime() + 1000,
+    currentMs: today + 1000,
+  };
 };
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
@@ -25,5 +28,5 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     event: process.env.DAILY_EVENT,
     schedule: process.env.DAILY_SCHEDULE,
   });
-  console.log(`publish_date=${target.publishDate}\npublish_ms=${target.publishMs}`);
+  console.log(`publish_date=${target.publishDate}\npublish_ms=${target.publishMs}\ncurrent_ms=${target.currentMs}`);
 }

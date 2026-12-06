@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { execFileSync } from 'node:child_process';
 import { resolveDailyPublishTarget } from '../../scripts/resolve_daily_publish_target.js';
 
 const primary = { event: 'schedule', schedule: '53 23 * * *' };
@@ -19,6 +20,20 @@ for (const [name, time, trigger, date] of [
   test(name, () => assert.deepEqual(resolve(time, trigger), {
     publishDate: date,
     publishMs: Date.parse(`${date}T00:00:01Z`),
+    currentMs: Date.parse(`${time.slice(0, 10)}T00:00:01Z`),
   }));
 }
 test('invalid clock rejected', () => assert.throws(() => resolveDailyPublishTarget({ nowMs: NaN }), /Invalid publish clock/));
+
+test('manual CLI emits current and target outputs for the same UTC date', () => {
+  const before = new Date().toISOString().slice(0, 10);
+  const output = execFileSync(process.execPath, ['scripts/resolve_daily_publish_target.js'], {
+    encoding: 'utf8',
+    env: { ...process.env, DAILY_EVENT: 'workflow_dispatch', DAILY_SCHEDULE: primary.schedule },
+  });
+  const after = new Date().toISOString().slice(0, 10);
+  const [, date, publishMs, currentMs] = /^publish_date=(\d{4}-\d{2}-\d{2})\npublish_ms=(\d+)\ncurrent_ms=(\d+)\n$/.exec(output);
+  assert.ok([before, after].includes(date));
+  assert.equal(Number(publishMs), Date.parse(`${date}T00:00:01Z`));
+  assert.equal(currentMs, publishMs);
+});

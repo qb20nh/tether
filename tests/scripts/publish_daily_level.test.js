@@ -5,6 +5,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { gzipSync } from 'node:zlib';
 import { publishDailyLevel } from '../../scripts/publish_daily_level.js';
+import { resolveDailyPublishTarget } from '../../scripts/resolve_daily_publish_target.js';
 
 const writeJson = (filePath, value) => {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
@@ -356,4 +357,33 @@ test('invalid previous legacy payload is not silently overwritten', () => {
   assert.throws(() => publish(2), /Invalid previous daily payload/);
   assert.equal(fs.readFileSync(fx.todayFile, 'utf8'), before);
   assert.equal(fs.existsSync(path.join(path.dirname(fx.todayFile), '2026-01-02.json')), false);
+});
+
+
+test('a primary recovered at 23:59 publishes a missing current date before tomorrow', () => {
+  const fx = createFixture();
+  const options = {
+    manifestFile: fx.manifestFile,
+    overridesFile: fx.overridesFile,
+    historyFile: fx.historyFile,
+    todayFile: fx.todayFile,
+    dailySecret: 'test-secret',
+  };
+  const target = resolveDailyPublishTarget({
+    nowMs: Date.UTC(2026, 0, 1, 23, 59),
+    event: 'schedule',
+    schedule: '53 23 * * *',
+  });
+  const first = publishDailyLevel({ ...options, nowMs: target.currentMs });
+  const second = publishDailyLevel({ ...options, nowMs: target.publishMs });
+  assert.equal(first.dailyId, '2026-01-01');
+  assert.equal(second.dailyId, '2026-01-02');
+  const read = (file) => JSON.parse(fs.readFileSync(file, 'utf8'));
+  const dated = (day) => path.join(path.dirname(fx.todayFile), day + '.json');
+  assert.equal(read(dated(first.dailyId)).dailyId, first.dailyId);
+  assert.deepEqual(read(dated(second.dailyId)), read(fx.todayFile));
+  assert.equal(read(fx.historyFile).entries.length, 2);
+  assert.equal(publishDailyLevel({ ...options, nowMs: target.currentMs }).preservedExistingDaily, true);
+  assert.equal(publishDailyLevel({ ...options, nowMs: target.publishMs }).preservedExistingDaily, true);
+  assert.deepEqual(read(dated(second.dailyId)), read(fx.todayFile));
 });
