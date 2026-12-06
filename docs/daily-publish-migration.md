@@ -6,7 +6,12 @@ Once a date exists it is never regenerated or replaced. The scheduled
 publisher fetches the current main branch before each attempt, uses a
 non-force push, and verifies the public Raw response after publication. Raw verification
 failures are visible warnings and do not block legacy Pages delivery.
-A second scheduled run recovers from delayed/missed midnight publication.
+The midnight-adjacent primary is backed by idempotent reconciliation at
+07 and 37 minutes of every UTC hour, not just a single retry. A manual
+run always targets the current UTC date; the primary alone may target
+tomorrow in the existing final minute before midnight. All publishing jobs
+queue rather than cancelling an earlier pending recovery.
+Manual recovery is restricted to the main branch.
 
 Production clients request their exact UTC date from the public GitHub Raw
 endpoint (override the directory with `VITE_DAILY_BASE_URL`). They also support
@@ -34,8 +39,22 @@ not a rollover to yesterday, and retries on connectivity/visibility changes.
 GitHub Raw is a public CDN, not a guaranteed data service. Its observed
 cache-control is 300 seconds. A delayed publisher or unavailable Raw endpoint
 can still prevent first-time downloads, but cannot cause new clients to
-accept an incorrect date. If stronger availability is required, use a
-dedicated static data origin with immutable dated files and the same schema.
+accept an incorrect date. The retry schedule mitigates lost events but is
+not independent of GitHub Actions. For stronger guarantees, an external
+watchdog must check the exact UTC dated file and dispatch the workflow
+when a date is missing, using a repository-scoped Actions write credential.
+Do not expose the daily secret or publish future puzzles ahead of the
+existing one-minute window. If the workflow does not run even after an
+independent dispatch, a separate trusted publisher and data origin are
+needed for outage tolerance. An external watchdog should alert rather
+than repeatedly dispatching while a publication is already queued/running.
+
+## Manual recovery
+
+In Actions > daily-level, select Run workflow on main. Confirm the
+successful run and the exact date file on main, then verify public Raw.
+A late-evening manual run still repairs today, not tomorrow. A successful
+workflow does not itself prove the public endpoint is serving fresh bytes.
 
 ## Validation
 
