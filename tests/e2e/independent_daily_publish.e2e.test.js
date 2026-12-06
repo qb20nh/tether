@@ -89,18 +89,18 @@ test('production daily remains independent of Pages and persists an immutable ca
   });
   const page = await context.newPage();
   await page.goto(BASE_URL);
-  await page.waitForSelector('#levelSel');
+  await page.waitForSelector('#levelSel:not(.bootShellSelect)');
   assert.ok((await cachePayloads(page)).some((p) => p.dailyId === today));
   assert.ok(requests >= 1);
   const before = requests;
   await page.reload();
-  await page.waitForSelector('#levelSel');
+  await page.waitForSelector('#levelSel:not(.bootShellSelect)');
   assert.equal(requests, before);
   assert.ok((await cachePayloads(page)).some((p) => p.dailyId === today));
 
   await page.evaluate((ms) => setTestClock(ms), dayStart(tomorrow) + 1000);
   await page.reload();
-  await page.waitForSelector('#levelSel');
+  await page.waitForSelector('#levelSel:not(.bootShellSelect)');
   assert.ok(!(await cachePayloads(page)).some((p) => p.dailyId === tomorrow));
   nextAvailable = true;
   await page.evaluate(() => window.dispatchEvent(new Event('online')));
@@ -143,9 +143,9 @@ test('production daily remains independent of Pages and persists an immutable ca
   ]);
   await Promise.all([firstReady, secondReady]);
   releaseFirst();
-  await firstPage.waitForSelector('#levelSel');
+  await firstPage.waitForSelector('#levelSel:not(.bootShellSelect)');
   releaseSecond();
-  await secondPage.waitForSelector('#levelSel');
+  await secondPage.waitForSelector('#levelSel:not(.bootShellSelect)');
   assert.deepEqual((await cachePayloads(firstPage)).map((p) => p.canonicalKey), ['first']);
   assert.deepEqual((await cachePayloads(secondPage)).map((p) => p.canonicalKey), ['first']);
   await concurrent.close();
@@ -162,7 +162,7 @@ test('production client remains UTC-based across live timezone and wall-clock da
   });
   const page = await context.newPage();
   await page.goto(BASE_URL);
-  await page.waitForSelector('#levelSel');
+  await page.waitForSelector('#levelSel:not(.bootShellSelect)');
   const cdp = await context.newCDPSession(page);
   const before = requests;
   for (const timezoneId of ['Asia/Seoul', 'Pacific/Kiritimati', 'Pacific/Honolulu', 'America/New_York', 'Europe/Berlin']) {
@@ -179,7 +179,7 @@ test('production client remains UTC-based across live timezone and wall-clock da
       page.waitForEvent('load', { timeout: 15000 }),
       page.evaluate(() => window.dispatchEvent(new Event('online'))),
     ]);
-    await page.waitForSelector('#levelSel');
+    await page.waitForSelector('#levelSel:not(.bootShellSelect)');
     assert.ok((await cachePayloads(page)).some((p) => p.dailyId === date));
   }
   await context.close();
