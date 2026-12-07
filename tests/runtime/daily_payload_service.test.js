@@ -547,3 +547,32 @@ test('dated client retrieves the prepublished successor at the UTC boundary with
   assert.equal(requested.length, 2);
   assert.match(requested[1], /2028-02-29\.json/);
 });
+
+
+test('dated boot rejects stale fallback and immediately schedules a cache-bypassing recovery', async () => {
+  const nowMs = dayStart('2028-02-29');
+  const requests = [];
+  let timer, delay, available = false, reloads = 0;
+  const service = createDailyPayloadService({
+    dailyPayloadUrl: DAILY_URL,
+    dailyPayloadBaseUrl: RAW_BASE,
+    now: () => nowMs,
+    fetchImpl: async (url) => {
+      requests.push(url);
+      return createResponse({ json: exactPayload(available ? '2028-02-29' : '2028-02-28') });
+    },
+    windowObj: { setTimeout(fn, ms) { timer = fn; delay = ms; return 1; }, clearTimeout() {}, addEventListener() {} },
+    documentObj: { visibilityState: 'visible', addEventListener() {} },
+    reloadApp: () => { reloads++; },
+  });
+  const boot = await service.resolveDailyBootPayload();
+  assert.equal(boot.dailyId, null);
+  assert.equal(boot.stalePayload, null);
+  service.setupDailyHardInvalidationWatcher(boot);
+  assert.equal(delay, 25);
+  available = true;
+  timer();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(reloads, 1);
+  assert.match(requests.at(-1), /2028-02-29\.json\?_dailycb=/);
+});

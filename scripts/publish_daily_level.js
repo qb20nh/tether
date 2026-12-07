@@ -221,7 +221,9 @@ export const publishDailyLevel = (rawOptions = {}) => {
     sortHistoryEntriesByDailyId(history.entries),
     maxSlots,
   );
-  const todayEntry = history.entries.find((entry) => entry.dailyId === dailyId);
+  // Preserve published dates against the original ledger, even if the pool's
+  // configured size has been reduced since the last successful window.
+  const todayEntry = originalHistoryEntries.find((entry) => entry.dailyId === dailyId);
   const preservedExistingDailySummary = readPreservedExistingDailySummary({
     todayEntry,
     todayFile: opts.todayFile,

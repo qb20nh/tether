@@ -415,3 +415,23 @@ test('a corrupted legacy pointer fails closed even when the requested date is pr
     assert.equal(fs.readFileSync(fx.todayFile, 'utf8'), before);
   } finally { fs.rmSync(fx.tmpDir, { recursive: true, force: true }); }
 });
+
+
+test('same-day window retry preserves all files after manifest pool size reduction', () => {
+  const fx = createFixture();
+  try {
+    const manifest = JSON.parse(fs.readFileSync(fx.manifestFile, 'utf8'));
+    writeJson(fx.manifestFile, { ...manifest, maxSlots: 3 });
+    const opts = { ...fx, nowMs: Date.UTC(2026, 0, 1), dailySecret: 'test-secret' };
+    const first = publishDailyWindow(opts);
+    const files = [fx.todayFile, fx.historyFile, ...first.dates.map((id) => path.join(path.dirname(fx.todayFile), id + '.json'))];
+    const before = files.map((file) => fs.readFileSync(file, 'utf8'));
+    for (const maxSlots of [2, 1, 3]) {
+      writeJson(fx.manifestFile, { ...manifest, maxSlots });
+      const retry = publishDailyWindow(opts);
+      assert.equal(retry.dates.length, maxSlots);
+      assert.ok(retry.summaries.every((summary) => summary.preservedExistingDaily));
+      assert.deepEqual(files.map((file) => fs.readFileSync(file, 'utf8')), before);
+    }
+  } finally { fs.rmSync(fx.tmpDir, { recursive: true, force: true }); }
+});
