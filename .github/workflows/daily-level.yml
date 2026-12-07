@@ -2,10 +2,8 @@ name: daily-level
 
 on:
   schedule:
-    # Move the primary away from the old cron to re-register its scheduler.
-    - cron: '53 23 * * *'
-    # Reconcile throughout the UTC day, even if both midnight-adjacent
-    # events are dropped. Off-hour minutes avoid GitHub's peak backlog.
+    # Prepare two future days; the current client does not depend on midnight cron.
+    # Reconcile the legacy pointer throughout the day.
     - cron: '7,37 * * * *'
   workflow_dispatch:
 
@@ -31,37 +29,10 @@ jobs:
         with:
           node-version: 22
 
-      - name: Wait until 23:59 UTC for the primary schedule only
-        if: github.event_name == 'schedule' && github.event.schedule == '53 23 * * *'
-        run: |
-          set -euo pipefail
-          hour="$(date -u +%H)"
-          minute="$(date -u +%M)"
-          if [ "$hour" = "23" ] && [ "$minute" -lt 59 ]; then
-            now="$(date -u +%s)"
-            target="$(date -u -d "$(date -u +%F) 23:59:00" +%s)"
-            wait_seconds="$((target - now))"
-            if [ "$wait_seconds" -gt 0 ]; then
-              echo "Waiting ${wait_seconds}s for 23:59 UTC publish window..."
-              sleep "$wait_seconds"
-            fi
-          else
-            echo "Already at/after 23:59 UTC (or delayed past midnight); skipping wait."
-          fi
-
-      - name: Resolve publish timestamp
-        id: target
-        env:
-          DAILY_EVENT: ${{ github.event_name }}
-          DAILY_SCHEDULE: ${{ github.event.schedule }}
-        run: node scripts/resolve_daily_publish_target.js >> "$GITHUB_OUTPUT"
-
-      - name: Publish and atomically push daily files
+      - name: Publish and atomically push daily window
+        id: publish
         env:
           DAILY_SECRET: ${{ secrets.DAILY_SECRET }}
-          PUBLISH_MS: ${{ steps.target.outputs.publish_ms }}
-          CURRENT_MS: ${{ steps.target.outputs.current_ms }}
-          PUBLISH_DATE: ${{ steps.target.outputs.publish_date }}
         run: |
           set -euo pipefail
           git config user.name "github-actions[bot]"
@@ -73,18 +44,16 @@ jobs:
           for attempt in 1 2 3 4 5; do
             git fetch origin main
             git reset --hard FETCH_HEAD
-            # If the primary is the first surviving run of the entire day,
-            # repair today's missing immutable file before prepublishing.
-            if [ "$CURRENT_MS" != "$PUBLISH_MS" ]; then
-              node scripts/publish_daily_level.js --json --now-ms "$CURRENT_MS"
-            fi
-            node scripts/publish_daily_level.js --json --now-ms "$PUBLISH_MS"
+            # Recompute the window after fetching latest main on every retry.
+            node scripts/publish_daily_level.js --window --json > /tmp/tether-daily-window.json
+            publish_date="$(node -p 'require("/tmp/tether-daily-window.json").currentDate')"
+            publish_dates="$(node -p 'require("/tmp/tether-daily-window.json").dates.join(" ")')"
             git add -- public/daily
             if git diff --cached --quiet; then
               echo "Daily payload already published."
               break
             fi
-            git commit -m "daily: publish $PUBLISH_DATE"
+            git commit -m "daily: prepare window from $publish_date"
             if git push origin HEAD:main; then
               break
             fi
@@ -94,27 +63,38 @@ jobs:
             fi
             sleep "$((attempt * 3))"
           done
+          echo "publish_dates=$publish_dates" >> "$GITHUB_OUTPUT"
       - name: Verify public Raw independently of legacy delivery
         continue-on-error: true
         env:
-          PUBLISH_DATE: ${{ steps.target.outputs.publish_date }}
+          PUBLISH_DATES: ${{ steps.publish.outputs.publish_dates }}
         run: |
           set -euo pipefail
           # Git publication is complete. Raw CDN availability must not block
           # the successful workflow_run consumed by legacy Pages clients.
           # A successful push is not proof that the public endpoint serves
           # the right puzzle. Verify the actual content, independent of Pages.
-          expected="public/daily/$PUBLISH_DATE.json"
-          url="https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/main/$expected"
-          for attempt in 1 2 3 4 5 6; do
-            if curl --fail --silent --show-error --max-time 15 \
-                "$url?_dailycb=$(date -u +%s)" -o /tmp/tether-public-daily.json \
-                && cmp -s "$expected" /tmp/tether-public-daily.json; then
-              echo "Verified public daily payload $PUBLISH_DATE"
-              exit 0
+          failed=0
+          read -r -a publish_dates <<< "$PUBLISH_DATES"
+          for publish_date in "${publish_dates[@]}"; do
+            expected="public/daily/$publish_date.json"
+            url="https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/main/$expected"
+            verified=false
+            for attempt in 1 2 3 4 5 6; do
+              if curl --fail --silent --show-error --max-time 15 \
+                  "$url?_dailycb=$(date -u +%s)" -o /tmp/tether-public-daily.json \
+                  && cmp -s "$expected" /tmp/tether-public-daily.json; then
+                verified=true
+                break
+              fi
+              sleep "$((attempt * 5))"
+            done
+            if [ "$verified" != true ]; then
+              echo "::warning::Daily window commit exists but public Raw verification failed for $publish_date"
+              echo "Raw verification failed for $publish_date; Git publication succeeded." >> "$GITHUB_STEP_SUMMARY"
+              failed=1
+            else
+              echo "Verified public daily payload $publish_date"
             fi
-            sleep "$((attempt * 5))"
           done
-          echo "::warning::Daily commit exists but public Raw verification failed"
-          echo "Raw verification failed for $PUBLISH_DATE; Git publication succeeded." >> "$GITHUB_STEP_SUMMARY"
-          exit 1
+          exit "$failed"

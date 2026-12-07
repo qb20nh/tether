@@ -197,7 +197,7 @@ export function createDailyPayloadService(options = {}) {
     const bootDateStart = parseUtcDateIdStartMs(bootDaily.dailyId);
     const thresholdMs = bootDateStart === null
       ? now()
-      : bootDateStart + 86400000 + dailyHardInvalidateGraceMs;
+      : bootDateStart + 86400000 + (datedEndpoint ? 0 : dailyHardInvalidateGraceMs);
     let reloading = false;
     let inFlight = null;
     let timer = null;

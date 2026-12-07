@@ -173,8 +173,13 @@ test('production client remains UTC-based across live timezone and wall-clock da
     assert.equal(requests, before);
     assert.ok((await cachePayloads(page)).some((p) => p.dailyId === today));
   }
+  // The future file is available before midnight; the UI must not expose it.
+  await page.evaluate((ms) => setTestClock(ms), dayStart(tomorrow) - 1);
+  await page.evaluate(() => window.dispatchEvent(new Event('online')));
+  assert.equal(requests, before);
+  assert.ok(!(await cachePayloads(page)).some((p) => p.dailyId === tomorrow));
   for (const date of [tomorrow, yesterday]) {
-    await page.evaluate((ms) => setTestClock(ms), dayStart(date) + 120000);
+    await page.evaluate((ms) => setTestClock(ms), dayStart(date));
     await Promise.all([
       page.waitForEvent('load', { timeout: 15000 }),
       page.evaluate(() => window.dispatchEvent(new Event('online'))),

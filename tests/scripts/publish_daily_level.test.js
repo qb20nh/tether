@@ -4,8 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { gzipSync } from 'node:zlib';
-import { publishDailyLevel } from '../../scripts/publish_daily_level.js';
-import { resolveDailyPublishTarget } from '../../scripts/resolve_daily_publish_target.js';
+import { publishDailyLevel, publishDailyWindow } from '../../scripts/publish_daily_level.js';
 
 const writeJson = (filePath, value) => {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
@@ -360,39 +359,59 @@ test('invalid previous legacy payload is not silently overwritten', () => {
 });
 
 
-test('a primary recovered at 23:59 publishes a missing current date before tomorrow', () => {
-  const fx = createFixture();
-  const options = {
-    manifestFile: fx.manifestFile,
-    overridesFile: fx.overridesFile,
-    historyFile: fx.historyFile,
-    todayFile: fx.todayFile,
-    dailySecret: 'test-secret',
-  };
-  const target = resolveDailyPublishTarget({
-    nowMs: Date.UTC(2026, 0, 1, 23, 59),
-    event: 'schedule',
-    schedule: '53 23 * * *',
-  });
-  const first = publishDailyLevel({ ...options, nowMs: target.currentMs });
-  const second = publishDailyLevel({ ...options, nowMs: target.publishMs });
-  assert.equal(first.dailyId, '2026-01-01');
-  assert.equal(second.dailyId, '2026-01-02');
-  const read = (file) => JSON.parse(fs.readFileSync(file, 'utf8'));
-  const dated = (day) => path.join(path.dirname(fx.todayFile), day + '.json');
-  assert.equal(read(dated(first.dailyId)).dailyId, first.dailyId);
-  assert.deepEqual(read(dated(second.dailyId)), read(fx.todayFile));
-  assert.equal(read(fx.historyFile).entries.length, 2);
-  assert.equal(publishDailyLevel({ ...options, nowMs: target.currentMs }).preservedExistingDaily, true);
-  assert.equal(publishDailyLevel({ ...options, nowMs: target.publishMs }).preservedExistingDaily, true);
-  assert.deepEqual(read(dated(second.dailyId)), read(fx.todayFile));
-});
-
-
 test('publisher rejects invalid explicit clocks without writing daily files', () => {
   const fx = createFixture();
   for (const nowMs of [NaN, Infinity, -Infinity, 0.5, Number.MAX_SAFE_INTEGER]) {
     assert.throws(() => publishDailyLevel({ ...fx, nowMs, dailySecret: 'test-secret' }), /Invalid publish clock/);
   }
   assert.equal(fs.existsSync(fx.todayFile), false);
+});
+
+test('rolling reserve has immutable future files, a current legacy pointer, and idempotent retries', () => {
+  const fx = createFixture();
+  try {
+    const manifest = JSON.parse(fs.readFileSync(fx.manifestFile, 'utf8'));
+    writeJson(fx.manifestFile, { ...manifest, maxSlots: 8 });
+    const run = (day) => publishDailyWindow({ ...fx, nowMs: Date.parse(day), dailySecret: 'test-secret' });
+    const file = (id) => path.join(path.dirname(fx.todayFile), id + '.json');
+    const read = (id) => fs.readFileSync(file(id), 'utf8');
+    const first = run('2028-02-28T13:42:00Z');
+    assert.deepEqual(first.dates, ['2028-02-28', '2028-02-29', '2028-03-01']);
+    const before = first.dates.map(read);
+    assert.equal(fs.readFileSync(fx.todayFile, 'utf8'), before[0]);
+    assert.ok(run('2028-02-28T23:59:59Z').summaries.every((s) => s.preservedExistingDaily));
+    assert.deepEqual(first.dates.map(read), before);
+    const next = run('2028-03-01T17:00:00Z'); // No run at all on leap day.
+    assert.deepEqual(next.dates, ['2028-03-01', '2028-03-02', '2028-03-03']);
+    assert.equal(fs.readFileSync(fx.todayFile, 'utf8'), before[2]);
+    assert.deepEqual(first.dates.map(read), before);
+    assert.equal(next.summaries[0].preservedExistingDaily, true);
+    assert.equal(JSON.parse(read('2028-03-03')).hardInvalidateAtUtcMs, Date.parse('2028-03-04T00:00:00Z'));
+    // Backward clock retry must not regress today's pointer.
+    run('2028-02-29T10:00:00Z');
+    assert.equal(fs.readFileSync(fx.todayFile, 'utf8'), before[2]);
+  } finally { fs.rmSync(fx.tmpDir, { recursive: true, force: true }); }
+});
+
+test('rolling reserve validates the entire supported date window before writes', () => {
+  const fx = createFixture();
+  try {
+    for (const nowMs of [NaN, Infinity, Date.parse('9999-12-30T00:00:00Z')]) {
+      assert.throws(() => publishDailyWindow({ ...fx, nowMs, dailySecret: 'test-secret' }), /clock|range/i);
+      assert.equal(fs.existsSync(fx.todayFile), false);
+    }
+  } finally { fs.rmSync(fx.tmpDir, { recursive: true, force: true }); }
+});
+
+
+test('a corrupted legacy pointer fails closed even when the requested date is prepublished', () => {
+  const fx = createFixture();
+  try {
+    const opts = { ...fx, nowMs: Date.UTC(2026, 0, 1), dailySecret: 'test-secret' };
+    publishDailyWindow(opts);
+    writeJson(fx.todayFile, { dailyId: '2026-01-01' });
+    const before = fs.readFileSync(fx.todayFile, 'utf8');
+    assert.throws(() => publishDailyWindow(opts), /Invalid previous daily payload/);
+    assert.equal(fs.readFileSync(fx.todayFile, 'utf8'), before);
+  } finally { fs.rmSync(fx.tmpDir, { recursive: true, force: true }); }
 });
