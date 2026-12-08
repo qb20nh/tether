@@ -2,6 +2,7 @@
 import path from 'node:path';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { resolveDailyPublishWindow } from './resolve_daily_publish_target.js';
 import {
   DAILY_OVERRIDES_REPO_FILE,
   DAILY_POOL_MANIFEST_REPO_FILE,
@@ -44,6 +45,8 @@ const DEFAULTS = {
   nowMs: null,
   dailySecret: null,
   json: false,
+  window: false,
+  updateToday: true,
 };
 
 const parseArgs = (argv) => {
@@ -67,6 +70,7 @@ const parseArgs = (argv) => {
       opts.nowMs = parsePositiveInt('--now-ms', nextValue());
     }
     else if (arg === '--json') opts.json = true;
+    else if (arg === '--window') opts.window = true;
     else if (arg === '--help' || arg === '-h') {
       console.log(
         [
@@ -79,6 +83,7 @@ const parseArgs = (argv) => {
           `  --history <path>        Daily history ledger path (default: ${DEFAULTS.historyFile})`,
           `  --today <path>          Today's payload output path (default: ${DEFAULTS.todayFile})`,
           '  --now-ms <epochMs>      Override current time for testing',
+          '  --window                Prepare current and next two UTC dates',
           '  --json                  Emit JSON summary',
           '  --help                  Show this help',
         ].join('\n'),
@@ -141,7 +146,7 @@ const matchesHistory = (payload, entry) => Boolean(
 );
 
 const readPreservedExistingDailySummary = ({
-  todayEntry, todayFile, dailyId, historyLength,
+  todayEntry, todayFile, dailyId, historyLength, updateToday,
 }) => {
   const datedFile = datedPayloadFile(todayFile, dailyId);
   const datedExists = fs.existsSync(datedFile);
@@ -149,6 +154,7 @@ const readPreservedExistingDailySummary = ({
   const legacyRaw = readJsonFile(todayFile, null);
   const dated = normalizeDailyPayload(datedRaw);
   const legacy = normalizeDailyPayload(legacyRaw);
+  if (fs.existsSync(todayFile) && !legacy) throw new Error('Invalid previous daily payload');
   if (!datedExists && !todayEntry) return null;
 
   // Existing immutable dated data must match the ledger. A retry may
@@ -160,7 +166,8 @@ const readPreservedExistingDailySummary = ({
     throw new Error(`History conflict for ${dailyId}: existing daily payload does not match history entry`);
   }
   if (!datedExists) writeJsonFile(datedFile, preserved);
-  if (!legacy || legacy.dailyId < dailyId) writeJsonFile(todayFile, preserved);
+  const promote = updateToday && (!legacy || legacy.dailyId < dailyId);
+  if (promote) writeJsonFile(todayFile, preserved);
 
   return {
     ok: true,
@@ -169,7 +176,7 @@ const readPreservedExistingDailySummary = ({
     dailySlot: todayEntry.dailySlot,
     canonicalKey: todayEntry.canonicalKey,
     ordinal: null,
-    wroteTodayFile: null,
+    wroteTodayFile: promote ? todayFile : null,
     wroteHistoryFile: null,
     wroteDatedFile: datedExists ? null : datedFile,
     historyLength,
@@ -214,12 +221,15 @@ export const publishDailyLevel = (rawOptions = {}) => {
     sortHistoryEntriesByDailyId(history.entries),
     maxSlots,
   );
-  const todayEntry = history.entries.find((entry) => entry.dailyId === dailyId);
+  // Preserve published dates against the original ledger, even if the pool's
+  // configured size has been reduced since the last successful window.
+  const todayEntry = originalHistoryEntries.find((entry) => entry.dailyId === dailyId);
   const preservedExistingDailySummary = readPreservedExistingDailySummary({
     todayEntry,
     todayFile: opts.todayFile,
     dailyId,
     historyLength: history.entries.length,
+    updateToday: opts.updateToday,
   });
   if (preservedExistingDailySummary) return preservedExistingDailySummary;
 
@@ -322,7 +332,7 @@ export const publishDailyLevel = (rawOptions = {}) => {
     if (!previousExists) writeJsonFile(previousFile, previousPayload);
   }
   writeJsonFile(datedFile, payload);
-  writeJsonFile(opts.todayFile, payload);
+  if (opts.updateToday) writeJsonFile(opts.todayFile, payload);
   writeJsonFile(opts.historyFile, history);
 
   return {
@@ -332,22 +342,36 @@ export const publishDailyLevel = (rawOptions = {}) => {
     dailySlot,
     canonicalKey: materialized.canonicalKey,
     ordinal,
-    wroteTodayFile: opts.todayFile,
+    wroteTodayFile: opts.updateToday ? opts.todayFile : null,
     wroteDatedFile: datedFile,
     wroteHistoryFile: opts.historyFile,
     historyLength: history.entries.length,
   };
 };
 
+// A rolling 48-hour publication reserve decouples day selection from cron.
+// Only the current day's legacy pointer advances; future dated files are public.
+export const publishDailyWindow = (rawOptions = {}) => {
+  const opts = { ...DEFAULTS, ...rawOptions };
+  const maxSlots = readJsonFile(opts.manifestFile)?.maxSlots ?? DAILY_POOL_MAX_SLOTS;
+  const { currentDate, dates } = resolveDailyPublishWindow({ nowMs: opts.nowMs ?? Date.now(), maxSlots });
+  const summaries = dates.map((id, index) => publishDailyLevel({
+    ...opts, nowMs: utcStartMsFromDateId(id) + 1000, updateToday: index === 0,
+  }));
+  return { ok: true, currentDate, dates, summaries };
+};
+
 const runCli = () => {
   const opts = parseArgs(process.argv.slice(2));
-  const summary = publishDailyLevel({
+  const summary = (opts.window ? publishDailyWindow : publishDailyLevel)({
     ...opts,
     dailySecret: process.env.DAILY_SECRET,
   });
 
   if (opts.json) {
     console.log(JSON.stringify(summary, null, 2));
+  } else if (opts.window) {
+    console.log(`Prepared daily window: ${summary.dates.join(', ')}`);
   } else {
     console.log(`Published daily payload for ${summary.dailyId} (slot ${summary.dailySlot})`);
   }

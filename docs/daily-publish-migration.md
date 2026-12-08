@@ -6,13 +6,12 @@ Once a date exists it is never regenerated or replaced. The scheduled
 publisher fetches the current main branch before each attempt, uses a
 non-force push, and verifies the public Raw response after publication. Raw verification
 failures are visible warnings and do not block legacy Pages delivery.
-The midnight-adjacent primary is backed by idempotent reconciliation at
-07 and 37 minutes of every UTC hour, not just a single retry. A manual
-run always targets the current UTC date; the primary alone may target
-tomorrow in the existing final minute before midnight. The primary repairs
-the current date first, so even a full day of missed triggers cannot be
-silently skipped if the primary finally runs. All publishing jobs
-queue rather than cancelling an earlier pending recovery.
+Every scheduled or manual run prepares today's immutable dated puzzle plus
+the next two UTC dates, in one commit. Only the current date is written
+to the legacy pointer. This provides at least two days of date coverage
+after a successful run, including if the scheduler misses midnight or
+an entire intervening day. All publishing jobs queue rather than cancelling
+earlier pending recovery.
 Manual recovery is restricted to the main branch.
 
 Production clients request their exact UTC date from the public GitHub Raw
@@ -39,23 +38,18 @@ not a rollover to yesterday, and retries on connectivity/visibility changes.
 4. Keep `today.json` through the migration; do not edit dated JSON files.
 
 GitHub Raw is a public CDN, not a guaranteed data service. Its observed
-cache-control is 300 seconds. A delayed publisher or unavailable Raw endpoint
-can still prevent first-time downloads, but cannot cause new clients to
-accept an incorrect date. The retry schedule mitigates lost events but is
-not independent of GitHub Actions. For stronger guarantees, an external
-watchdog must check the exact UTC dated file and dispatch the workflow
-when a date is missing, using a repository-scoped Actions write credential.
-Do not expose the daily secret or publish future puzzles ahead of the
-existing one-minute window. If the workflow does not run even after an
-independent dispatch, a separate trusted publisher and data origin are
-needed for outage tolerance. An external watchdog should alert rather
-than repeatedly dispatching while a publication is already queued/running.
+cache-control is 300 seconds. A delayed publisher no longer delays rollover while the prepared date is
+available. If all runs are missed through the reserve, or Raw is unavailable,
+the client may still be unable to fetch. The date filter is a UI rule,
+not secrecy: users inspecting the public repository can read two future
+puzzles. The daily secret remains private. Strict spoiler prevention
+would instead require a trusted time-gated origin.
 
 ## Manual recovery
 
 In Actions > daily-level, select Run workflow on main. Confirm the
 successful run and the exact date file on main, then verify public Raw.
-A late-evening manual run still repairs today, not tomorrow. A successful
+A manual run repairs today and fills the two-day reserve. A successful
 workflow does not itself prove the public endpoint is serving fresh bytes.
 
 ## Validation
@@ -81,7 +75,8 @@ JavaScript and the scheduler use POSIX epoch milliseconds (a day is
 second in JavaScript Date. Repeated or smeared clock ticks do not create a
 second date/puzzle. The exact four-digit Gregorian date is validated by
 round-tripping, and an invalid/out-of-range clock cannot initiate daily
-requests. The active client rechecks wall-clock date periodically and on
+requests. Dated clients do not wait through the legacy one-minute grace period.
+The active client rechecks wall-clock date periodically and on
 visibility/connectivity changes, without repeated same-day network traffic.
 It re-evaluates both forward and backward jumps when a valid replacement
 payload is available. A wildly inaccurate device clock cannot be corrected

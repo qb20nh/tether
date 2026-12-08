@@ -517,3 +517,62 @@ test('legacy payload expiry cannot stretch the current UTC daily countdown or bl
   await new Promise((resolve) => setTimeout(resolve, 0));
   assert.equal(reloaded, 1);
 });
+
+
+test('dated client retrieves the prepublished successor at the UTC boundary without legacy grace', async () => {
+  const midnight = dayStart('2028-02-29');
+  let nowMs = midnight - 1;
+  let timer;
+  let reloads = 0;
+  const requested = [];
+  const service = createDailyPayloadService({
+    dailyPayloadUrl: DAILY_URL,
+    dailyPayloadBaseUrl: RAW_BASE,
+    now: () => nowMs,
+    fetchImpl: async (url) => {
+      requested.push(url);
+      return createResponse({ json: exactPayload(utcDateIdFromMs(nowMs)) });
+    },
+    windowObj: { setTimeout: (fn) => { timer = fn; return 1; }, clearTimeout() {}, addEventListener() {} },
+    documentObj: { visibilityState: 'visible', addEventListener() {} },
+    reloadApp: () => { reloads++; },
+  });
+  const boot = await service.resolveDailyBootPayload();
+  assert.equal(boot.dailyId, '2028-02-28');
+  service.setupDailyHardInvalidationWatcher(boot);
+  nowMs = midnight;
+  timer();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(reloads, 1);
+  assert.equal(requested.length, 2);
+  assert.match(requested[1], /2028-02-29\.json/);
+});
+
+
+test('dated boot rejects stale fallback and immediately schedules a cache-bypassing recovery', async () => {
+  const nowMs = dayStart('2028-02-29');
+  const requests = [];
+  let timer, delay, available = false, reloads = 0;
+  const service = createDailyPayloadService({
+    dailyPayloadUrl: DAILY_URL,
+    dailyPayloadBaseUrl: RAW_BASE,
+    now: () => nowMs,
+    fetchImpl: async (url) => {
+      requests.push(url);
+      return createResponse({ json: exactPayload(available ? '2028-02-29' : '2028-02-28') });
+    },
+    windowObj: { setTimeout(fn, ms) { timer = fn; delay = ms; return 1; }, clearTimeout() {}, addEventListener() {} },
+    documentObj: { visibilityState: 'visible', addEventListener() {} },
+    reloadApp: () => { reloads++; },
+  });
+  const boot = await service.resolveDailyBootPayload();
+  assert.equal(boot.dailyId, null);
+  assert.equal(boot.stalePayload, null);
+  service.setupDailyHardInvalidationWatcher(boot);
+  assert.equal(delay, 25);
+  available = true;
+  timer();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(reloads, 1);
+  assert.match(requests.at(-1), /2028-02-29\.json\?_dailycb=/);
+});

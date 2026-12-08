@@ -57,6 +57,7 @@ export function createDailyPayloadService(options = {}) {
 
   const legacyEndpoint = normalizeEndpoint(dailyPayloadUrl);
   const datedEndpoint = dailyPayloadBaseUrl ? normalizeEndpoint(dailyPayloadBaseUrl, true) : null;
+  const rolloverGraceMs = datedEndpoint ? 0 : dailyHardInvalidateGraceMs;
 
   const resolveDailyPayloadRequestUrl = ({ bypassCache = false, nowMs = now() } = {}) =>
     appendDailyQuery(legacyEndpoint, nowMs, bypassCache);
@@ -169,7 +170,9 @@ export function createDailyPayloadService(options = {}) {
       };
     }
 
-    if (payload.dailyId !== todayId && nowMs > (payload.hardInvalidateAtUtcMs + dailyHardInvalidateGraceMs)) {
+    // Independent fetches already reject any non-current payload; only legacy
+    // boots can reach this stale-payload retry.
+    if (!datedEndpoint && payload.dailyId !== todayId && nowMs > (payload.hardInvalidateAtUtcMs + rolloverGraceMs)) {
       const bypassPayload = await fetchDailyPayload({ bypassCache: true });
       if (bypassPayload) payload = bypassPayload;
       todayId = utcDateIdFromMs(now());
@@ -197,7 +200,7 @@ export function createDailyPayloadService(options = {}) {
     const bootDateStart = parseUtcDateIdStartMs(bootDaily.dailyId);
     const thresholdMs = bootDateStart === null
       ? now()
-      : bootDateStart + 86400000 + dailyHardInvalidateGraceMs;
+      : bootDateStart + 86400000 + rolloverGraceMs;
     let reloading = false;
     let inFlight = null;
     let timer = null;
