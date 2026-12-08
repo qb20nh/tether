@@ -1995,6 +1995,27 @@
       "canonicalKey": "55fe56a4eac3234b40ae495d068fe8f9",
       "poolVersion": "v1",
       "publishedAtUtcMs": 1796601601000
+    },
+    {
+      "dailyId": "2026-12-08",
+      "dailySlot": 3463,
+      "canonicalKey": "6707dfcb51c98dab3c1132dac8df0999",
+      "poolVersion": "v1",
+      "publishedAtUtcMs": 1796688001000
+    },
+    {
+      "dailyId": "2026-12-09",
+      "dailySlot": 15909,
+      "canonicalKey": "74886a5120c2b3031ba9b8cb53fd7251",
+      "poolVersion": "v1",
+      "publishedAtUtcMs": 1796774401000
+    },
+    {
+      "dailyId": "2026-12-10",
+      "dailySlot": 29028,
+      "canonicalKey": "fbe8f1f03ab59ea228e6078f419e9aa0",
+      "poolVersion": "v1",
+      "publishedAtUtcMs": 1796860801000
     }
   ]
 }
