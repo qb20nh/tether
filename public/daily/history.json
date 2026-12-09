@@ -2016,6 +2016,13 @@
       "canonicalKey": "fbe8f1f03ab59ea228e6078f419e9aa0",
       "poolVersion": "v1",
       "publishedAtUtcMs": 1796860801000
+    },
+    {
+      "dailyId": "2026-12-11",
+      "dailySlot": 19149,
+      "canonicalKey": "97c88d68b75cd52da3f44dcfc9a56edf",
+      "poolVersion": "v1",
+      "publishedAtUtcMs": 1796947201000
     }
   ]
 }
