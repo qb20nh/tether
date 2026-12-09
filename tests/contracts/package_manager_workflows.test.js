@@ -61,11 +61,15 @@ test('Pages build and deployment use an immutable cross-job artifact handoff', (
   assert.match(build, /artifact_id: \$\{\{ steps\.upload\.outputs\.artifact_id \}\}/);
   assert.match(build, /name: \$\{\{ steps\.handoff\.outputs\.artifact_name \}\}/);
   assert.doesNotMatch(build, /actions\/deploy-pages|id-token: write|pages: write/);
+  assert.match(build, /Verify upload receipt[\s\S]*PAGES_ARTIFACT_ID: \$\{\{ steps\.upload\.outputs\.artifact_id \}\}[\s\S]*exit 1/);
   assert.match(deploy, /needs: build/);
   assert.match(deploy, /if: needs\.build\.outputs\.artifact_id != ''/);
   assert.match(deploy, /PAGES_ARTIFACT_ID: \$\{\{ needs\.build\.outputs\.artifact_id \}\}/);
   assert.match(deploy, /PAGES_ARTIFACT_NAME: \$\{\{ needs\.build\.outputs\.artifact_name \}\}/);
-  assert.match(deploy, /node scripts\/wait_pages_artifact\.js[\s\S]*ref: main[\s\S]*node scripts\/check_pages_source_freshness\.js[\s\S]*actions\/deploy-pages@v4/);
+  assert.match(deploy, /node scripts\/wait_pages_artifact\.js[\s\S]*fetch --no-tags origin refs\/heads\/main:refs\/remotes\/origin\/main[\s\S]*node scripts\/check_pages_source_freshness\.js[\s\S]*actions\/deploy-pages@v4/);
   assert.match(deploy, /artifact_name: \$\{\{ needs\.build\.outputs\.artifact_name \}\}/);
   assert.doesNotMatch(deploy, /actions\/upload-pages-artifact|pnpm run build/);
+  assert.doesNotMatch(workflow, /^\s+ref:/m);
+  assert.match(build, /github\.event\.workflow_run\.head_repository\.full_name == github\.repository/);
+  assert.match(build, /github\.event\.workflow_run\.head_branch == 'main'/);
 });

@@ -94,5 +94,6 @@ may persist even after the check. Retry **only the failed deploy job** while
 the successful build's artifact remains available (retained for seven days).
 This does not upload another artifact. If the artifact expired or the build
 is obsolete, start a fresh workflow on main instead. Immediately before
-publishing, the deployment job checks current main and skips superseded
+publishing, the deployment job fetches current main metadata without checking
+out or executing it and skips superseded
 application builds or, during migration, old legacy daily pointers.

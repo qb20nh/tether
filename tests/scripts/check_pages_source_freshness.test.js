@@ -31,4 +31,14 @@ test('a retried old deployment cannot roll back app or legacy daily pointer', (t
   assert.equal(fresh(first, false), false, 'same tree is not the same build identity');
   assert.throws(() => fresh('main'), /invalid build commit/);
   assert.throws(() => fresh('f'.repeat(40)), /Unable to verify/);
+  // CI fetches main into a remote-tracking ref without executing a second checkout.
+  const newerMain = git('rev-parse', 'HEAD');
+  git('update-ref', 'refs/remotes/origin/main', newerMain);
+  git('checkout', '--detach', first);
+  assert.equal(fresh(first, false), true);
+  assert.equal(isPagesSourceFresh(first, false, { cwd, compareRemote: true }), false);
+  git('checkout', '-b', 'untrusted');
+  write('app.js', 'not on main');
+  const foreign = commit('foreign branch');
+  assert.throws(() => isPagesSourceFresh(foreign, false, { cwd, compareRemote: true }), /not an ancestor/);
 });

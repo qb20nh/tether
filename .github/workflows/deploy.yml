@@ -23,7 +23,7 @@ permissions: {}
 jobs:
   build:
     # Keep old clients on Pages today.json until the migration is complete.
-    if: github.ref == 'refs/heads/main' && (github.event_name != 'workflow_run' || (github.event.workflow_run.conclusion == 'success' && vars.TETHER_LEGACY_DAILY_PAGES_DEPLOY != 'false'))
+    if: github.ref == 'refs/heads/main' && (github.event_name != 'workflow_run' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_repository.full_name == github.repository && github.event.workflow_run.head_branch == 'main' && vars.TETHER_LEGACY_DAILY_PAGES_DEPLOY != 'false'))
     permissions:
       contents: read
       pages: read
@@ -109,7 +109,7 @@ jobs:
         id: handoff
         run: |
           echo "artifact_name=github-pages-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_OUTPUT"
-          echo "source_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "source_sha=$(/usr/bin/git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Upload artifact
         if: steps.legacy.outputs.skip != 'true'
@@ -119,6 +119,17 @@ jobs:
           name: ${{ steps.handoff.outputs.artifact_name }}
           path: './dist'
           retention-days: 7
+
+      - name: Verify upload receipt
+        if: steps.legacy.outputs.skip != 'true'
+        env:
+          PAGES_ARTIFACT_ID: ${{ steps.upload.outputs.artifact_id }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$PAGES_ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::Pages upload did not return a valid artifact ID"
+            exit 1
+          fi
 
   deploy:
     # A deploy-only rerun consumes the original successful build outputs,
@@ -136,10 +147,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - name: Checkout successful build source
+      - name: Checkout trusted workflow source
         uses: actions/checkout@v4
         with:
-          ref: ${{ needs.build.outputs.source_sha }}
           fetch-depth: 0
           persist-credentials: false
 
@@ -150,19 +160,18 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: node scripts/wait_pages_artifact.js
 
-      - name: Refresh main after artifact readiness
-        uses: actions/checkout@v4
-        with:
-          ref: main
-          fetch-depth: 0
-          persist-credentials: false
+      - name: Fetch current main metadata without executing another checkout
+        run: /usr/bin/git fetch --no-tags origin refs/heads/main:refs/remotes/origin/main
 
       - name: Reject superseded build before publishing
         env:
           SOURCE_SHA: ${{ needs.build.outputs.source_sha }}
           LEGACY_DAILY_DEPLOY: ${{ vars.TETHER_LEGACY_DAILY_PAGES_DEPLOY }}
         id: freshness
-        run: node scripts/check_pages_source_freshness.js >> "$GITHUB_OUTPUT"
+        run: |
+          set -euo pipefail
+          test "$(/usr/bin/git rev-parse HEAD)" = "$SOURCE_SHA"
+          node scripts/check_pages_source_freshness.js >> "$GITHUB_OUTPUT"
 
       - name: Deploy to GitHub Pages
         if: steps.freshness.outputs.skip != 'true'
