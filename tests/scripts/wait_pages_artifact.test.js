@@ -65,3 +65,13 @@ test('reject malformed metadata and invalid handoffs before using the token', as
   await assert.rejects(malformed.promise, /Invalid Pages artifact metadata/);
   assert.equal(malformed.calls.length, 1);
 });
+
+test('transient read errors use bounded backoff without parallel lookups', async () => {
+  const result = check([
+    { ok: false, status: 404 }, { ok: false, status: 429 },
+    ...Array.from({ length: 5 }, () => response([])), response([artifact]),
+  ]);
+  assert.equal(await result.promise, '456');
+  assert.deepEqual(result.delays, [1000, 2000, 4000, 8000, 15000, 15000, 15000]);
+  assert.equal(result.calls.length, 8);
+});
