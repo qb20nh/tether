@@ -1,0 +1,44 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { isPagesSourceFresh } from '../../scripts/check_pages_source_freshness.js';
+
+test('a retried old deployment cannot roll back app or legacy daily pointer', (t) => {
+  const cwd = mkdtempSync(path.join(tmpdir(), 'pages-freshness-'));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const git = (...args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  const write = (file, content) => writeFileSync(path.join(cwd, file), content);
+  const commit = (message) => { git('add', '.'); git('commit', '-m', message); return git('rev-parse', 'HEAD'); };
+  const fresh = (sha, legacy = true) => isPagesSourceFresh(sha, legacy, { cwd });
+  git('init', '-b', 'main'); git('config', 'user.name', 'Test'); git('config', 'user.email', 'test@example.invalid');
+  mkdirSync(path.join(cwd, 'public/daily'), { recursive: true });
+  write('app.js', 'v1'); write('public/daily/today.json', 'day1');
+  const first = commit('initial');
+  assert.equal(fresh(first), true);
+  write('public/daily/day2.json', 'reserved'); commit('future puzzle');
+  assert.equal(fresh(first), true);
+  write('public/daily/today.json', 'day2'); const newDaily = commit('rollover');
+  assert.equal(fresh(first), false);
+  assert.equal(fresh(first, false), true);
+  assert.equal(fresh(newDaily), true);
+  write('app.js', 'v2'); const newApp = commit('new application');
+  assert.equal(fresh(newDaily, false), false);
+  assert.equal(fresh(newApp), true);
+  write('app.js', 'v1'); commit('revert app change');
+  assert.equal(fresh(first, false), false, 'same tree is not the same build identity');
+  assert.throws(() => fresh('main'), /invalid build commit/);
+  assert.throws(() => fresh('f'.repeat(40)), /Unable to verify/);
+  // CI fetches main into a remote-tracking ref without executing a second checkout.
+  const newerMain = git('rev-parse', 'HEAD');
+  git('update-ref', 'refs/remotes/origin/main', newerMain);
+  git('checkout', '--detach', first);
+  assert.equal(fresh(first, false), true);
+  assert.equal(isPagesSourceFresh(first, false, { cwd, compareRemote: true }), false);
+  git('checkout', '-b', 'untrusted');
+  write('app.js', 'not on main');
+  const foreign = commit('foreign branch');
+  assert.throws(() => isPagesSourceFresh(foreign, false, { cwd, compareRemote: true }), /not an ancestor/);
+});
