@@ -1,0 +1,33 @@
+{
+  "schemaVersion": 1,
+  "poolVersion": "v1",
+  "dailyId": "2026-12-24",
+  "dailySlot": 18245,
+  "canonicalKey": "e10d3b2bcdbe6b18a6e4ff1f0f0ab79a",
+  "generatedAtUtcMs": 1798070401000,
+  "hardInvalidateAtUtcMs": 1798156800000,
+  "level": {
+    "name": "Daily 2026-12-24",
+    "grid": [
+      "##.m..",
+      "##.t..",
+      "l.....",
+      "......",
+      "......",
+      "##r..."
+    ],
+    "stitches": [
+      [
+        5,
+        5
+      ]
+    ],
+    "cornerCounts": [
+      [
+        4,
+        1,
+        1
+      ]
+    ]
+  }
+}

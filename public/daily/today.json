@@ -1,31 +1,35 @@
 {
   "schemaVersion": 1,
   "poolVersion": "v1",
-  "dailyId": "2026-12-21",
-  "dailySlot": 11337,
-  "canonicalKey": "6ac72b6b57fbd22496bbbe2e07acac96",
-  "generatedAtUtcMs": 1797811201000,
-  "hardInvalidateAtUtcMs": 1797897600000,
+  "dailyId": "2026-12-22",
+  "dailySlot": 29895,
+  "canonicalKey": "712463c4502b1ff65bf2793ce9bafa74",
+  "generatedAtUtcMs": 1797897601000,
+  "hardInvalidateAtUtcMs": 1797984000000,
   "level": {
-    "name": "Daily 2026-12-21",
+    "name": "Daily 2026-12-22",
     "grid": [
-      "####..",
+      "t.b.p.",
+      ".#....",
+      "......",
+      "##s...",
       "##....",
-      ".....s",
-      "sp.g..",
-      "b.....",
-      "......"
+      "##...."
     ],
-    "stitches": [],
+    "stitches": [
+      [
+        1,
+        5
+      ],
+      [
+        3,
+        4
+      ]
+    ],
     "cornerCounts": [
       [
         3,
         3,
-        3
-      ],
-      [
-        4,
-        1,
         2
       ]
     ]
