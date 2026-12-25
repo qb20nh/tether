@@ -81,3 +81,19 @@ visibility/connectivity changes, without repeated same-day network traffic.
 It re-evaluates both forward and backward jumps when a valid replacement
 payload is available. A wildly inaccurate device clock cannot be corrected
 without a trusted time source; no change is made to the system clock.
+
+### Pages artifact handoff
+
+The Pages workflow serializes complete runs. The build job uploads one
+artifact named by workflow run and build attempt, then passes its ID, name,
+and source commit to a separate deployment job. A bounded read-only check
+waits for that exact artifact to appear in the Actions API; an expired,
+duplicate, mismatched, or persistently missing artifact fails closed.
+GitHub Pages still uses its own artifact lookup; transient provider failures
+may persist even after the check. Retry **only the failed deploy job** while
+the successful build's artifact remains available (retained for seven days).
+This does not upload another artifact. If the artifact expired or the build
+is obsolete, start a fresh workflow on main instead. Immediately before
+publishing, the deployment job fetches current main metadata without checking
+out or executing it and skips superseded
+application builds or, during migration, old legacy daily pointers.

@@ -11,33 +11,33 @@ on:
     branches: ["main"]
   workflow_dispatch:
 
-# Sets permissions of the GITHUB_TOKEN to allow deployment to GitHub Pages
-permissions:
-  contents: read
-  pages: write
-  id-token: write
+# Serialize complete workflows, not just the final publish step. A later
+# build cannot overtake a still-deploying earlier build.
+concurrency:
+  group: pages
+  queue: max
+  cancel-in-progress: false
+
+permissions: {}
 
 jobs:
-  deploy:
-    # Old pinned web clients still read Pages today.json. Keep their
-    # compatibility deployment until the migration is complete, then set
-    # TETHER_LEGACY_DAILY_PAGES_DEPLOY=false to stop daily app redeploys.
-    if: github.event_name != 'workflow_run' || (github.event.workflow_run.conclusion == 'success' && vars.TETHER_LEGACY_DAILY_PAGES_DEPLOY != 'false')
-    # A skipped legacy job must not evict a pending app-push job. Preserve
-    # queued deploys as well as the one in progress.
-    concurrency:
-      group: "pages"
-      queue: max
-      cancel-in-progress: false
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+  build:
+    # Keep old clients on Pages today.json until the migration is complete.
+    if: github.ref == 'refs/heads/main' && (github.event_name != 'workflow_run' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_repository.full_name == github.repository && github.event.workflow_run.head_branch == 'main' && vars.TETHER_LEGACY_DAILY_PAGES_DEPLOY != 'false'))
+    permissions:
+      contents: read
+      pages: read
+    outputs:
+      artifact_name: ${{ steps.handoff.outputs.artifact_name }}
+      artifact_id: ${{ steps.upload.outputs.artifact_id }}
+      source_sha: ${{ steps.handoff.outputs.source_sha }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Check legacy daily deployment freshness
         id: legacy
@@ -67,7 +67,7 @@ jobs:
         with:
           version: 10.30.3
           run_install: false
-      
+
       - name: Setup Node
         if: steps.legacy.outputs.skip != 'true'
         uses: actions/setup-node@v4
@@ -75,7 +75,7 @@ jobs:
           node-version: 22
           cache: pnpm
           cache-dependency-path: pnpm-lock.yaml
-          
+
       - name: Install dependencies
         if: steps.legacy.outputs.skip != 'true'
         run: pnpm install --frozen-lockfile
@@ -87,7 +87,7 @@ jobs:
       - name: Resolve app build identity (ignore daily-content-only commits)
         if: steps.legacy.outputs.skip != 'true'
         run: node scripts/resolve_build_identity.js >> "$GITHUB_ENV"
-        
+
       - name: Build
         if: steps.legacy.outputs.skip != 'true'
         run: pnpm run build
@@ -99,18 +99,83 @@ jobs:
       - name: Verify release build excludes debug artifacts
         if: steps.legacy.outputs.skip != 'true'
         run: pnpm run verify:release-no-debug
-        
+
       - name: Setup Pages
         if: steps.legacy.outputs.skip != 'true'
         uses: actions/configure-pages@v4
-        
+
+      - name: Prepare immutable artifact handoff
+        if: steps.legacy.outputs.skip != 'true'
+        id: handoff
+        run: |
+          echo "artifact_name=github-pages-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_OUTPUT"
+          echo "source_sha=$(/usr/bin/git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
       - name: Upload artifact
         if: steps.legacy.outputs.skip != 'true'
+        id: upload
         uses: actions/upload-pages-artifact@v3
         with:
+          name: ${{ steps.handoff.outputs.artifact_name }}
           path: './dist'
-          
-      - name: Deploy to GitHub Pages
+          retention-days: 7
+
+      - name: Verify upload receipt
         if: steps.legacy.outputs.skip != 'true'
+        env:
+          PAGES_ARTIFACT_ID: ${{ steps.upload.outputs.artifact_id }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$PAGES_ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::Pages upload did not return a valid artifact ID"
+            exit 1
+          fi
+
+  deploy:
+    # A deploy-only rerun consumes the original successful build outputs,
+    # never another artifact with the same name or a fresh upload.
+    needs: build
+    if: needs.build.outputs.artifact_id != ''
+    permissions:
+      actions: read
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout trusted workflow source
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Wait for the exact artifact to become visible
+        env:
+          PAGES_ARTIFACT_ID: ${{ needs.build.outputs.artifact_id }}
+          PAGES_ARTIFACT_NAME: ${{ needs.build.outputs.artifact_name }}
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/wait_pages_artifact.js
+
+      - name: Fetch current main metadata without executing another checkout
+        run: /usr/bin/git fetch --no-tags origin refs/heads/main:refs/remotes/origin/main
+
+      - name: Reject superseded build before publishing
+        env:
+          SOURCE_SHA: ${{ needs.build.outputs.source_sha }}
+          LEGACY_DAILY_DEPLOY: ${{ vars.TETHER_LEGACY_DAILY_PAGES_DEPLOY }}
+        id: freshness
+        run: |
+          set -euo pipefail
+          test "$(/usr/bin/git rev-parse HEAD)" = "$SOURCE_SHA"
+          node scripts/check_pages_source_freshness.js >> "$GITHUB_OUTPUT"
+
+      - name: Deploy to GitHub Pages
+        if: steps.freshness.outputs.skip != 'true'
         id: deployment
         uses: actions/deploy-pages@v4
+        with:
+          artifact_name: ${{ needs.build.outputs.artifact_name }}
